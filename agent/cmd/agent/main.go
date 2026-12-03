@@ -20,7 +20,10 @@ import (
 	"github.com/serverpulse/agent/internal/executor"
 )
 
-const version = "1.0.0"
+const (
+	version            = "1.0.0"
+	maxConcurrentTasks = 2
+)
 
 func main() {
 	if len(os.Args) < 2 {
@@ -110,6 +113,7 @@ func run(args []string) error {
 	caps := &client.Capabilities{AllowedServices: nonNil(cfg.AllowedServices), AllowedContainers: nonNil(cfg.AllowedContainers)}
 	backoff := client.NewBackoff(time.Second, time.Minute)
 	var nextAttempt time.Time
+	taskSlots := make(chan struct{}, maxConcurrentTasks) // slow tasks must not stall collection
 
 	interval := cfg.IntervalDuration()
 	ticker := time.NewTicker(interval)
@@ -137,7 +141,19 @@ func run(args []string) error {
 		backoff.Reset()
 		nextAttempt = time.Time{}
 		for _, t := range resp.Tasks {
-			handleTask(ctx, cl, exec, t)
+			select {
+			case taskSlots <- struct{}{}:
+				go func(t client.QueuedTask) {
+					defer func() { <-taskSlots }()
+					handleTask(ctx, cl, exec, t)
+				}(t)
+			default:
+				slog.Warn("task workers busy; reporting task as failed", "task", t.ID)
+				go func(t client.QueuedTask) {
+					_ = cl.ReportTaskResult(ctx, t.ID, executor.StatusFailed,
+						executor.ExecutionResult{Status: executor.StatusFailed, Output: "agent busy; retry later"})
+				}(t)
+			}
 		}
 	}
 }

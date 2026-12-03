@@ -135,3 +135,14 @@ func TestBackoffExponentialCapped(t *testing.T) {
 		t.Fatalf("expected reset backoff near 1s, got %v", first)
 	}
 }
+
+func TestBackoffNeverExceedsMax(t *testing.T) {
+	t.Parallel()
+
+	b := NewBackoff(1*time.Second, 60*time.Second)
+	for i := 0; i < 1000; i++ {
+		if d := b.Next(); d > 60*time.Second {
+			t.Fatalf("iteration %d: delay %v exceeds 60s", i, d)
+		}
+	}
+}

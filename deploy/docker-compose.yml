@@ -58,7 +58,8 @@ services:
   simulator:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile.simulator
+      dockerfile: agent/Dockerfile
+      target: simulator
     depends_on:
       backend:
         condition: service_healthy

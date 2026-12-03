@@ -218,7 +218,7 @@ func NewBackoff(base, max time.Duration) *Backoff {
 	return &Backoff{base: base, max: max}
 }
 
-// Next returns the next delay: min(base*2^n, max) scaled by a jitter factor in [0.75, 1.25).
+// Next returns the next delay: min(base*2^n, max) scaled by a jitter factor in [0.75, 1.25), then clamped to max.
 func (b *Backoff) Next() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -230,7 +230,11 @@ func (b *Backoff) Next() time.Duration {
 		d = b.max
 	}
 	b.attempt++
-	return time.Duration(float64(d) * (0.75 + rand.Float64()*0.5))
+	j := time.Duration(float64(d) * (0.75 + rand.Float64()*0.5))
+	if j > b.max {
+		j = b.max
+	}
+	return j
 }
 
 // Reset restarts the sequence after a successful request.

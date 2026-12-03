@@ -128,6 +128,11 @@ func main() {
 	password := flag.String("password", "demo123456", "admin password (load mode)")
 	_ = flag.CommandLine.Parse(os.Args[1:])
 
+	if *interval <= 0 {
+		fmt.Fprintln(os.Stderr, "error: --interval must be greater than 0")
+		os.Exit(2)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -224,20 +229,20 @@ func runLoad(ctx context.Context, url string, count int, interval, duration time
 	}
 	slog.Info("load mode", "agents", count, "interval", interval, "duration", duration)
 
-	runCtx, cancel := context.WithTimeout(ctx, duration)
-	defer cancel()
 	stats := &loadStats{}
 	sem := make(chan struct{}, 50)
 	var wg sync.WaitGroup
+	var agentsMu sync.Mutex
+	var agents []*simAgent
 	runID := time.Now().Unix()
-	start := time.Now()
 
+	// Phase 1: enroll everyone; the --duration clock starts only afterwards.
 	for i := 0; i < count; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
 			sem <- struct{}{}
-			creds, err := enrollOne(runCtx, hc, url, token, fmt.Sprintf("load-%d-%04d", runID, i))
+			creds, err := enrollOne(ctx, hc, url, token, fmt.Sprintf("load-%d-%04d", runID, i))
 			<-sem
 			if err != nil {
 				stats.mu.Lock()
@@ -248,6 +253,24 @@ func runLoad(ctx context.Context, url string, count int, interval, duration time
 			}
 			a := newSimAgent(url, creds.AgentID, creds.AgentSecret, []string{"nginx"}, []string{"app"},
 				10+rand.Float64()*60, 30+rand.Float64()*50, 20+rand.Float64()*50, int64(i)+runID)
+			agentsMu.Lock()
+			agents = append(agents, a)
+			agentsMu.Unlock()
+		}(i)
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	// Phase 2: stream for the configured duration.
+	runCtx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+	start := time.Now()
+	for _, a := range agents {
+		wg.Add(1)
+		go func(a *simAgent) {
+			defer wg.Done()
 			// Spread first sends across one interval to avoid a synchronized burst.
 			next := time.After(time.Duration(rand.Int63n(int64(interval))))
 			for {
@@ -263,7 +286,7 @@ func runLoad(ctx context.Context, url string, count int, interval, duration time
 				stats.record(lat, err)
 				next = time.After(interval)
 			}
-		}(i)
+		}(a)
 	}
 	wg.Wait()
 
