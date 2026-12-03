@@ -131,7 +131,7 @@ func run() error {
 	allowedOrigins := resolveAllowedOrigins(cfg.DemoMode)
 	hub := ws.NewHub(
 		rdb,
-		ws.WithTokenVerifier(authSvc.ParseAccessToken),
+		ws.WithContextTokenVerifier(authSvc.VerifyAccessToken),
 		ws.WithOriginPatterns(wsOriginPatterns(allowedOrigins)),
 	)
 	if err := hub.Start(ctx); err != nil {
@@ -258,7 +258,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 		r.With(ingestLimiter).Post("/agent/metrics", deps.MetricsHandler.Ingest)
 		r.With(ingestLimiter).Post("/agent/tasks/{id}/result", withPathParams(deps.ActionsHandler.ReportTaskResult))
 
-		// WebSocket live stream (authenticates via ws.WithTokenVerifier).
+		// WebSocket live stream (authenticates via ws.WithContextTokenVerifier / ws.WithTokenVerifier).
 		r.Get("/ws", deps.WSHub.ServeWS)
 
 		// Authenticated user endpoints.
@@ -354,7 +354,7 @@ func diskPredictionHandler(store metrics.Store) http.HandlerFunc {
 		etaDays, slope := alerts.PredictDiskExhaustion(diskPts)
 		status := "ok"
 		switch {
-		case len(diskPts) < alerts.PredictionMinPoints:
+		case len(diskPts) < alerts.PredictionMinPoints || diskPts[len(diskPts)-1].Time.Sub(diskPts[0].Time) < alerts.PredictionMinSpan:
 			status = "insufficient_data"
 		case etaDays != nil && *etaDays <= 2.0:
 			status = "critical"

@@ -364,6 +364,76 @@ describe("WebSocket client helper", () => {
 
     unmount();
   });
+
+  it("reads latest token from getToken() on reconnect and triggers refreshToken on 1008 / early close", async () => {
+    vi.useFakeTimers();
+
+    class MockWebSocket {
+      static instances: MockWebSocket[] = [];
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onclose: ((e: CloseEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+
+      constructor(public url: string) {
+        MockWebSocket.instances.push(this);
+      }
+
+      close() {}
+    }
+
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    setToken("jwt-initial");
+    const refreshToken = vi.fn(async () => {
+      setToken("jwt-after-1008");
+    });
+
+    const { result, unmount } = renderHook(() =>
+      useWebSocket({ enabled: true, getToken, refreshToken }),
+    );
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(MockWebSocket.instances[0].url).toBe("ws://localhost:8080/api/v1/ws?token=jwt-initial");
+
+    // 1. Open, then simulate silent API token refresh before an unexpected network drop (1006).
+    act(() => {
+      MockWebSocket.instances[0].onopen?.();
+    });
+    expect(result.current.status).toBe("connected");
+    setToken("jwt-silently-refreshed");
+
+    act(() => {
+      MockWebSocket.instances[0].onclose?.({ code: 1006 } as CloseEvent);
+    });
+    expect(result.current.status).toBe("reconnecting");
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(MockWebSocket.instances[1].url).toBe(
+      "ws://localhost:8080/api/v1/ws?token=jwt-silently-refreshed",
+    );
+    expect(refreshToken).not.toHaveBeenCalled();
+
+    // 2. Simulate server rejecting expired token with 1008 -> triggers refreshToken before reconnect.
+    act(() => {
+      MockWebSocket.instances[1].onopen?.();
+      MockWebSocket.instances[1].onclose?.({ code: 1008 } as CloseEvent);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+    expect(refreshToken).toHaveBeenCalledTimes(1);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    expect(MockWebSocket.instances[2].url).toBe(
+      "ws://localhost:8080/api/v1/ws?token=jwt-after-1008",
+    );
+
+    unmount();
+  });
 });
 
 describe("formatChartTime", () => {

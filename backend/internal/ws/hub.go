@@ -41,6 +41,9 @@ type Publisher interface {
 // TokenVerifier parses and validates an access JWT.
 type TokenVerifier func(token string) (auth.Claims, error)
 
+// ContextTokenVerifier parses and validates an access JWT with request context.
+type ContextTokenVerifier func(ctx context.Context, token string) (auth.Claims, error)
+
 // Option configures a Hub instance.
 type Option func(*Hub)
 
@@ -48,6 +51,13 @@ type Option func(*Hub)
 func WithTokenVerifier(fn TokenVerifier) Option {
 	return func(h *Hub) {
 		h.verifier = fn
+	}
+}
+
+// WithContextTokenVerifier configures context-aware JWT validation for WebSocket upgrade requests.
+func WithContextTokenVerifier(fn ContextTokenVerifier) Option {
+	return func(h *Hub) {
+		h.ctxVerifier = fn
 	}
 }
 
@@ -87,6 +97,7 @@ type Hub struct {
 	rdb               *redis.Client
 	channel           string
 	verifier          TokenVerifier
+	ctxVerifier       ContextTokenVerifier
 	clientBuffer      int
 	writeTimeout      time.Duration
 	originPatterns    []string
@@ -232,7 +243,7 @@ func (h *Hub) ClientCount() int {
 // ServeWS authenticates and upgrades an HTTP request to a WebSocket stream (WS /api/v1/ws).
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	if _, ok := auth.ClaimsFromContext(r.Context()); !ok {
-		if h.verifier == nil {
+		if h.ctxVerifier == nil && h.verifier == nil {
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -241,9 +252,21 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusUnauthorized, "missing authentication token")
 			return
 		}
-		claims, err := h.verifier(token)
+		var (
+			claims auth.Claims
+			err    error
+		)
+		if h.ctxVerifier != nil {
+			claims, err = h.ctxVerifier(r.Context(), token)
+		} else {
+			claims, err = h.verifier(token)
+		}
 		if err != nil {
-			writeJSONError(w, http.StatusUnauthorized, "invalid or expired token")
+			msg := "invalid or expired token"
+			if errors.Is(err, auth.ErrTokenRevoked) {
+				msg = "token has been revoked"
+			}
+			writeJSONError(w, http.StatusUnauthorized, msg)
 			return
 		}
 		r = r.WithContext(auth.WithClaims(r.Context(), claims))

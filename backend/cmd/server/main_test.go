@@ -175,7 +175,7 @@ func TestRouterWiringAndEndpoints(t *testing.T) {
 	serversSvc := servers.NewService(serversStore, auditRepo)
 	serversHandler := servers.NewHandler(serversSvc)
 
-	hub := ws.NewHub(rdb, ws.WithTokenVerifier(authSvc.ParseAccessToken))
+	hub := ws.NewHub(rdb, ws.WithContextTokenVerifier(authSvc.VerifyAccessToken))
 	defer func() { _ = hub.Close() }()
 
 	metricsStore := metrics.NewMemoryStore()
@@ -529,6 +529,12 @@ func TestRouterWiringAndEndpoints(t *testing.T) {
 		t.Fatalf("GET /api/v1/auth/me with pre-demotion JWT status = %d, want 401", meAfterDemote.Code)
 	}
 
+	wsAfterDemote := httptest.NewRecorder()
+	router.ServeHTTP(wsAfterDemote, httptest.NewRequest(http.MethodGet, "/api/v1/ws?token="+refreshed.AccessToken, nil))
+	if wsAfterDemote.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/ws with pre-demotion JWT status = %d, want 401", wsAfterDemote.Code)
+	}
+
 	// 15. wsOriginPatterns and diskPredictionHandler edge cases.
 	patterns := wsOriginPatterns([]string{"https://app.serverpulse.io/dashboard", "localhost:3000"})
 	if len(patterns) != 2 || patterns[0] != "https://app.serverpulse.io" || patterns[1] != "localhost:3000" {
@@ -586,6 +592,25 @@ func TestRouterWiringAndEndpoints(t *testing.T) {
 	_ = json.Unmarshal(warnRec.Body.Bytes(), &warnPred)
 	if warnPred.Status != "warning" {
 		t.Errorf("expected warning status, got %+v", warnPred)
+	}
+
+	shortSpanSrv := uuid.New()
+	_ = metricsStore.InsertBatch(context.Background(), shortSpanSrv, []metrics.MetricSample{
+		{Time: now.Add(-2 * time.Hour), Disk: 50.0},
+		{Time: now.Add(-1 * time.Hour), Disk: 52.0},
+		{Time: now, Disk: 54.0},
+	})
+	shortReq := httptest.NewRequest(http.MethodGet, "/api/v1/servers/"+shortSpanSrv.String()+"/prediction", nil)
+	shortReq.SetPathValue("id", shortSpanSrv.String())
+	shortRec := httptest.NewRecorder()
+	badIDPred(shortRec, shortReq)
+	if shortRec.Code != http.StatusOK {
+		t.Fatalf("short span prediction status = %d, want 200", shortRec.Code)
+	}
+	var shortPred DiskPredictionResponse
+	_ = json.Unmarshal(shortRec.Body.Bytes(), &shortPred)
+	if shortPred.Status != "insufficient_data" {
+		t.Errorf("expected insufficient_data for <6h span, got %+v", shortPred)
 	}
 	makeOfflineCallback(context.Background(), nil, nil, nil)(servers.Server{ID: uuid.New(), Name: "n", IP: "1.1.1.1"})
 }

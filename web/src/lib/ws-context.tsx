@@ -9,7 +9,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { getToken } from "./api";
+import { api, getToken } from "./api";
 import { useAuth } from "./auth-context";
 import type { WsEvent } from "./types";
 import { useWebSocket, type WsConnectionState } from "./ws";
@@ -34,10 +34,10 @@ export function WsProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const token = user ? getToken() : null;
   const { status, lastEventAt } = useWebSocket({
-    enabled: Boolean(user && token),
-    token,
+    enabled: Boolean(user),
+    getToken,
+    refreshToken: api.refresh,
     onEvent: handleEvent,
   });
 

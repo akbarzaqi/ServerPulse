@@ -23,6 +23,8 @@ export function buildWsUrl(baseUrl: string, token: string): string {
 export interface UseWebSocketOptions {
   enabled?: boolean;
   token?: string | null;
+  getToken?: () => string | null;
+  refreshToken?: () => Promise<unknown>;
   url?: string;
   onEvent?: (event: WsEvent) => void;
 }
@@ -45,18 +47,26 @@ function isWsEvent(value: unknown): value is WsEvent {
 export function useWebSocket({
   enabled = true,
   token = null,
+  getToken,
+  refreshToken,
   url = WS_URL,
   onEvent,
 }: UseWebSocketOptions): UseWebSocketResult {
+  const getTokenRef = useRef(getToken);
+  getTokenRef.current = getToken;
+  const refreshTokenRef = useRef(refreshToken);
+  refreshTokenRef.current = refreshToken;
+
+  const initialToken = getToken ? getToken() : token;
   const [status, setStatus] = useState<WsConnectionState>(
-    enabled && token ? "connecting" : "disconnected",
+    enabled && initialToken ? "connecting" : "disconnected",
   );
   const [lastEventAt, setLastEventAt] = useState<string | null>(null);
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
   useEffect(() => {
-    if (!enabled || !token || typeof WebSocket === "undefined") {
+    if (!enabled || (!token && !getTokenRef.current) || typeof WebSocket === "undefined") {
       setStatus("disconnected");
       return;
     }
@@ -73,19 +83,55 @@ export function useWebSocket({
       }
     };
 
+    const resolveToken = () => getTokenRef.current?.() ?? token ?? null;
+
+    const scheduleReconnect = (shouldRefresh: boolean) => {
+      if (disposed) return;
+      clearTimer();
+      setStatus("reconnecting");
+      const delay = Math.min(MAX_RECONNECT_MS, BASE_RECONNECT_MS * 2 ** attempt);
+      attempt += 1;
+      reconnectTimer = setTimeout(() => {
+        if (disposed) return;
+        if (shouldRefresh && refreshTokenRef.current) {
+          void refreshTokenRef.current()
+            .catch(() => {
+              // Refresh failed; connect() checks resolveToken() and either disconnects or retries on backoff.
+            })
+            .finally(() => {
+              if (!disposed) connect();
+            });
+          return;
+        }
+        connect();
+      }, delay);
+    };
+
     const connect = () => {
       if (disposed) return;
+      const currentToken = resolveToken();
+      if (!currentToken) {
+        if (attempt === 0 && refreshTokenRef.current) {
+          scheduleReconnect(true);
+        } else {
+          setStatus("disconnected");
+        }
+        return;
+      }
+
+      let opened = false;
       setStatus(attempt === 0 ? "connecting" : "reconnecting");
 
       try {
-        socket = new WebSocket(buildWsUrl(url, token));
+        socket = new WebSocket(buildWsUrl(url, currentToken));
       } catch {
-        scheduleReconnect();
+        scheduleReconnect(false);
         return;
       }
 
       socket.onopen = () => {
         if (disposed) return;
+        opened = true;
         attempt = 0;
         setStatus("connected");
       };
@@ -107,19 +153,11 @@ export function useWebSocket({
         // Close handler manages reconnect transitions uniformly.
       };
 
-      socket.onclose = () => {
+      socket.onclose = (event: CloseEvent) => {
         if (disposed) return;
-        scheduleReconnect();
+        const shouldRefresh = event?.code === 1008 || !opened;
+        scheduleReconnect(shouldRefresh);
       };
-    };
-
-    const scheduleReconnect = () => {
-      if (disposed) return;
-      clearTimer();
-      setStatus("reconnecting");
-      const delay = Math.min(MAX_RECONNECT_MS, BASE_RECONNECT_MS * 2 ** attempt);
-      attempt += 1;
-      reconnectTimer = setTimeout(connect, delay);
     };
 
     connect();

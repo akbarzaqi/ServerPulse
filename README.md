@@ -55,7 +55,7 @@ With `DEMO_MODE=true` (the default in `deploy/docker-compose.yml`), the backend 
 - **3 Demo Accounts** (selectable directly on `/login`, or via email/password `demo123456`):
   - `admin@demo.local` (`admin`) — full access, alert rule builder, user management, enrollment tokens, production approvals
   - `operator@demo.local` (`operator`) — trigger safe actions, request production restarts
-  - `viewer@demo.local` (`viewer`) — read-only fleet, charts, alerts, and audit views (used by `POST /api/v1/auth/demo-login`)
+  - `viewer@demo.local` (`viewer`) — read-only fleet, charts, alerts, and audit views (seeded demo user; clicking Demo Viewer / `POST /api/v1/auth/demo-login` issues a read-only `viewer` session for `demo@serverpulse.local`)
 - **6 Virtual Servers** with 7 days of historical `metrics` + refreshed `metrics_1m` aggregates (`prod-api-01`, `prod-db-01`, `prod-worker-01`, `staging-web-01`, `staging-api-01`, `dev-cache-01`) streamed live by `simulator --mode demo`.
 - **Active Signals Out of the Box:**
   - CPU anomaly alert firing on `prod-api-01` (z-score > 3 with >= 10% floor delta)
@@ -75,7 +75,7 @@ cd agent && CGO_ENABLED=0 GOOS=linux go build -o serverpulse-agent ./cmd/agent
 
 ```bash
 ./serverpulse-agent enroll \
-  --server http://localhost:8080 \
+  --url http://localhost:8080 \
   --token "<ONE_TIME_TOKEN>" \
   --config /etc/serverpulse/agent.yaml
 

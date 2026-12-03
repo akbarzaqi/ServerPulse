@@ -420,6 +420,22 @@ func (s *Service) ParseAccessToken(tokenStr string) (Claims, error) {
 	return s.parseToken(tokenStr, TokenTypeAccess)
 }
 
+// VerifyAccessToken verifies an HS256 access JWT and checks per-user revocation state.
+func (s *Service) VerifyAccessToken(ctx context.Context, tokenStr string) (Claims, error) {
+	claims, err := s.ParseAccessToken(tokenStr)
+	if err != nil {
+		return Claims{}, err
+	}
+	invalid, err := s.IsUserTokenInvalid(ctx, claims)
+	if err != nil {
+		return Claims{}, err
+	}
+	if invalid {
+		return Claims{}, ErrTokenRevoked
+	}
+	return claims, nil
+}
+
 // ParseRefreshToken verifies an HS256 refresh JWT and checks Redis revocation state.
 func (s *Service) ParseRefreshToken(ctx context.Context, tokenStr string) (Claims, error) {
 	claims, err := s.parseToken(tokenStr, TokenTypeRefresh)

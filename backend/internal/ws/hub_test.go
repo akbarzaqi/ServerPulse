@@ -333,3 +333,54 @@ func TestWSHubOriginPatternsAndDirectPublish(t *testing.T) {
 		t.Fatalf("expected server.status event, got data=%q err=%v", string(data), err)
 	}
 }
+
+func TestWSHubRejectsRevokedUserToken(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+
+	authSvc := auth.NewService(platform.Config{
+		JWTSecret: "test-jwt-secret-key-32-bytes-long",
+		DemoMode:  true,
+	}, nil, rdb, nil)
+	pair, user, err := authSvc.DemoLogin(context.Background())
+	if err != nil {
+		t.Fatalf("DemoLogin: %v", err)
+	}
+
+	hub := ws.NewHub(rdb, ws.WithContextTokenVerifier(authSvc.VerifyAccessToken))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub.Start: %v", err)
+	}
+	defer func() { _ = hub.Close() }()
+
+	srv := httptest.NewServer(http.HandlerFunc(hub.ServeWS))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "?token=" + pair.AccessToken
+
+	// Token works before user revocation.
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial before revocation: %v", err)
+	}
+	_ = conn.CloseNow()
+
+	// Invalidate the user's prior access JWTs (as done on logout, deactivation, or role demotion).
+	if err := authSvc.InvalidateUser(ctx, user.ID); err != nil {
+		t.Fatalf("InvalidateUser: %v", err)
+	}
+
+	_, resp, err := websocket.Dial(ctx, wsURL, nil)
+	if err == nil {
+		t.Fatal("expected dial with invalidated token to fail")
+	}
+	if resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("expected 401 Unauthorized after revocation, got %d (err=%v)", status, err)
+	}
+}
