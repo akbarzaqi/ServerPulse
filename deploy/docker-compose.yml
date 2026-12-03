@@ -39,8 +39,8 @@ services:
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-serverpulse_dev_redis}
       JWT_SECRET: ${JWT_SECRET:-dev-insecure-jwt-secret-change-in-production}
-      DEMO_MODE: ${DEMO_MODE:-true}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      DEMO_MODE: ${DEMO_MODE:-false}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       OFFLINE_TIMEOUT: ${OFFLINE_TIMEOUT:-30s}
       RAW_RETENTION_DAYS: ${RAW_RETENTION_DAYS:-7}
       AGG_RETENTION_DAYS: ${AGG_RETENTION_DAYS:-30}
@@ -55,6 +55,7 @@ services:
       retries: 10
 
   simulator:
+    profiles: ["demo"]
     build:
       context: ..
       dockerfile: agent/Dockerfile
@@ -64,7 +65,7 @@ services:
         condition: service_healthy
     environment:
       SERVERPULSE_URL: http://backend:8080
-      DEMO_MODE: ${DEMO_MODE:-true}
+      DEMO_MODE: ${DEMO_MODE:-false}
       SIMULATOR_COUNT: ${SIMULATOR_COUNT:-6}
       SIMULATOR_INTERVAL: ${SIMULATOR_INTERVAL:-5s}
     healthcheck:
@@ -80,7 +81,7 @@ services:
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
         NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost:8080/api/v1/ws}
-        NEXT_PUBLIC_DEMO_MODE: ${DEMO_MODE:-true}
+        NEXT_PUBLIC_DEMO_MODE: ${DEMO_MODE:-false}
     depends_on:
       backend:
         condition: service_healthy
@@ -89,7 +90,7 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
       NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost:8080/api/v1/ws}
-      NEXT_PUBLIC_DEMO_MODE: ${DEMO_MODE:-true}
+      NEXT_PUBLIC_DEMO_MODE: ${DEMO_MODE:-false}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ || exit 1"]
       interval: 10s

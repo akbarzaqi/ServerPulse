@@ -34,9 +34,17 @@ Lightweight server monitoring, smart alerting, and safe operational control plan
                                                                                               +---------------------------+
 ```
 
-## Quickstart (Demo Mode)
+## Quickstart
 
-Start the full stack (TimescaleDB, Redis, Go backend, 6-server demo fleet simulator, and Next.js dashboard):
+`deploy/docker-compose.yml` defaults to **standard mode (`DEMO_MODE=false`)** with no simulated servers or demo login shortcuts.
+
+1. Set a strong random `JWT_SECRET` (at least 32 bytes) in `deploy/.env`:
+
+```bash
+printf "DEMO_MODE=false\nJWT_SECRET=%s\n" "$(openssl rand -hex 32)" > deploy/.env
+```
+
+2. Start the stack (TimescaleDB, Redis, Go backend, and Next.js dashboard):
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d --build
@@ -44,13 +52,19 @@ docker compose -f deploy/docker-compose.yml up -d --build
 
 Once all services report `healthy`:
 
-- **Dashboard:** http://localhost:3000
+- **Dashboard:** http://localhost:3000 (default initial admin: `admin@serverpulse.local` / `admin123456` — override via `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD`)
 - **Backend API & Health:** http://localhost:8080/healthz
 - **Prometheus Metrics:** http://localhost:8080/metrics
 
-### Demo Mode Guide
+### Optional: Demo Mode
 
-With `DEMO_MODE=true` (the default in `deploy/docker-compose.yml`), the backend idempotently seeds:
+To run with the 6-server simulated fleet and Demo Mode quick-login buttons instead:
+
+```bash
+DEMO_MODE=true docker compose --profile demo -f deploy/docker-compose.yml up -d --build
+```
+
+With `DEMO_MODE=true`, the backend idempotently seeds:
 
 - **3 Demo Accounts** (selectable directly on `/login`, or via email/password `demo123456`):
   - `admin@demo.local` (`admin`) — full access, alert rule builder, user management, enrollment tokens, production approvals
@@ -62,27 +76,58 @@ With `DEMO_MODE=true` (the default in `deploy/docker-compose.yml`), the backend 
   - Disk exhaustion warning on `prod-db-01` (~3.5 days ETA via OLS linear regression)
   - One `pending_approval` production task (`service.restart nginx` on `prod-api-01` requested by `operator@demo.local`) ready for admin approval
 
-## 2-Minute Linux Agent Onboarding
+## Connect a Server (Linux Agent Onboarding)
 
-1. Sign in as an **admin**, click **Add Server** on the Overview page (or call `POST /api/v1/enroll/token`), enter a server name and tags (e.g. `production`, `api`), and copy the generated one-time token (`15m` TTL).
-2. Build or copy the static Linux agent binary:
+You can connect both **remote Linux servers** (over LAN, Tailscale, or public HTTPS) and **the local machine** running Docker Compose:
+
+1. **Generate an enrollment token**
+   Sign in as an **admin** on the dashboard (`http://localhost:3000/login`), click **Add Server** on the Overview page (or call `POST /api/v1/enroll/token`), enter a server name and tags (e.g. `production`, `api`), and copy the generated one-time token (`15m` TTL).
+
+2. **Build the static Linux agent binary**
 
 ```bash
 cd agent && CGO_ENABLED=0 GOOS=linux go build -o serverpulse-agent ./cmd/agent
 ```
 
-3. Enroll once (redeems the single-use `SHA-256`-hashed token atomically and stores the generated 32-byte `agent_id` + `agent_secret`) and run:
+3. **Copy & enroll on the target server**
+   Copy `serverpulse-agent` to the target Linux machine (e.g. `/usr/local/bin/serverpulse-agent`), then enroll once (redeems the single-use `SHA-256`-hashed token atomically and writes `agent_id` + `agent_secret` to the config file):
 
 ```bash
-./serverpulse-agent enroll \
-  --url http://localhost:8080 \
+# Replace <SERVERPULSE_HOST> with localhost (if monitoring this machine)
+# or the IP / domain of the machine running the backend (port 8080).
+sudo mkdir -p /etc/serverpulse
+sudo ./serverpulse-agent enroll \
+  --url http://<SERVERPULSE_HOST>:8080 \
   --token "<ONE_TIME_TOKEN>" \
   --config /etc/serverpulse/agent.yaml
 
-./serverpulse-agent run --config /etc/serverpulse/agent.yaml
+# Start streaming metrics every 10s
+sudo ./serverpulse-agent run --config /etc/serverpulse/agent.yaml
 ```
 
-The agent uses outbound HTTPS only, buffers up to 360 samples (1 hour at 10s intervals) in memory during backend outages, and executes allowlisted commands (`service.list`, `service.restart`, `docker.list`, `docker.start`, `docker.stop`, `docker.logs`) via direct `exec.CommandContext` without shell invocation (`sh -c`).
+4. **Run persistently with `systemd` (recommended on servers)**
+
+```ini
+# /etc/systemd/system/serverpulse-agent.service
+[Unit]
+Description=ServerPulse Monitoring Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/serverpulse-agent run --config /etc/serverpulse/agent.yaml
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now serverpulse-agent
+```
+
+The agent uses **outbound HTTP/HTTPS only** (no inbound firewall ports needed on monitored servers), buffers up to 360 samples (1 hour at 10s intervals) in memory during backend outages, and executes allowlisted commands (`service.list`, `service.restart`, `docker.list`, `docker.start`, `docker.stop`, `docker.logs`) via direct `exec.CommandContext` without shell invocation (`sh -c`).
 
 ## Security & Production Configuration
 
@@ -100,9 +145,9 @@ When deploying with `DEMO_MODE=false`:
 - **Backend unit + race suite (`cd backend && go test ./... -race -coverprofile=coverage.out`):**
   - Offline (no Postgres): `70.2%` total statement coverage, `0` data races.
   - With live `timescale/timescaledb:latest-pg16` (`TEST_DATABASE_URL`): `84.5%` total statement coverage, `0` data races.
-- **Agent unit + race suite (`cd agent && go test -count=1 ./... -race`):** All tests pass (`buffer`, `client`, `executor`), static Linux `serverpulse-agent` and `serverpulse-simulator` build cleanly (`CGO_ENABLED=0`).
+- **Agent unit + race suite (`cd agent && go test -count=1 ./... -race`):** All tests pass (`buffer`, `client`, `executor`), static Linux `serverpulse-agent` and `simulator` binaries build cleanly (`CGO_ENABLED=0`).
 - **Frontend (`cd web && pnpm test && pnpm typecheck && pnpm build`):** `25/25` Vitest unit/component tests pass, `tsc --noEmit` exits `0`, and `next build` generates all 9 routes.
-- **500-Agent Load Test (`serverpulse-simulator --mode load --url http://localhost:8080 --count 500 --interval 10s --duration 60s`):**
+- **500-Agent Load Test (`simulator --mode load --url http://localhost:8080 --count 500 --interval 10s --duration 60s`):**
   - Agents enrolled: `500` (`enroll failures: 0`)
   - Ingest requests over 60s: `2998` (`errors: 0`, `0.00%` error rate)
   - Latency (`p50` / `p95` / `p99`): `6ms` / `8ms` / `9ms`

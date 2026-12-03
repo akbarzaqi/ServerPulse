@@ -17,7 +17,7 @@ CMD ["--mode", "demo"]
 
 # Host agent image (default target).
 FROM alpine:3.20 AS agent
-RUN adduser -D -u 10001 serverpulse && mkdir -p /etc/serverpulse && chown serverpulse /etc/serverpulse
+RUN apk add --no-cache ca-certificates && adduser -D -u 10001 serverpulse && mkdir -p /etc/serverpulse && chown serverpulse /etc/serverpulse
 COPY --from=build /out/serverpulse-agent /usr/local/bin/serverpulse-agent
 USER serverpulse
 ENTRYPOINT ["/usr/local/bin/serverpulse-agent"]
