@@ -233,6 +233,36 @@ func TestAllowlistRejectsInjectionAndUnknownActions(t *testing.T) {
 			wantErr: ErrTargetNotAllowed,
 		},
 		{
+			name:   "empty allowed_services fails closed on monitoring-only host",
+			action: ActionServiceRestart,
+			params: map[string]any{"service": "nginx"},
+			caps: &servers.Capabilities{
+				AllowedServices:   []string{},
+				AllowedContainers: []string{"api-web"},
+			},
+			wantErr: ErrTargetNotAllowed,
+		},
+		{
+			name:   "empty allowed_containers fails closed on monitoring-only host",
+			action: ActionDockerStart,
+			params: map[string]any{"container": "api-web"},
+			caps: &servers.Capabilities{
+				AllowedServices:   []string{"nginx"},
+				AllowedContainers: []string{},
+			},
+			wantErr: ErrTargetNotAllowed,
+		},
+		{
+			name:   "empty allowed_containers fails closed for docker.logs",
+			action: ActionDockerLogs,
+			params: map[string]any{"container": "api-web"},
+			caps: &servers.Capabilities{
+				AllowedServices:   []string{"nginx"},
+				AllowedContainers: []string{},
+			},
+			wantErr: ErrTargetNotAllowed,
+		},
+		{
 			name:    "docker.logs tail exceeds 200",
 			action:  ActionDockerLogs,
 			params:  map[string]any{"container": "api-web", "tail": 250},
@@ -483,11 +513,11 @@ func TestReadOnlyAndStagingActionsQueueImmediately(t *testing.T) {
 		t.Fatalf("expected default tail=%d, got %v", DefaultDockerLogsTail, tail)
 	}
 
-	// Risky service.restart on staging queues immediately
+	// Risky service.restart on staging queues immediately (and normalizes target -> service)
 	t3, err := env.svc.CreateManualAction(ctx, CreateActionInput{
 		ServerID:    staging.ServerID,
 		Action:      ActionServiceRestart,
-		Params:      map[string]any{"service": "nginx"},
+		Params:      map[string]any{"target": "nginx"},
 		RequestedBy: &opID,
 	})
 	if err != nil {
@@ -495,6 +525,12 @@ func TestReadOnlyAndStagingActionsQueueImmediately(t *testing.T) {
 	}
 	if t3.Status != StatusQueued || t3.RequiresApproval {
 		t.Fatalf("expected queued without approval on staging, got status=%s requires_approval=%v", t3.Status, t3.RequiresApproval)
+	}
+	if svcName, ok := t3.Params["service"]; !ok || svcName != "nginx" {
+		t.Fatalf("expected normalized service=nginx, got %v", t3.Params)
+	}
+	if _, hasAlias := t3.Params["target"]; hasAlias {
+		t.Fatalf("expected target alias to be removed after normalization, got %v", t3.Params)
 	}
 }
 

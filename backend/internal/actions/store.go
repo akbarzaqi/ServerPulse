@@ -309,6 +309,9 @@ func (s *PGStore) DequeueQueuedTasks(ctx context.Context, serverID uuid.UUID) ([
 		return nil, fmt.Errorf("actions store: dequeue rows: %w", err)
 	}
 	sort.Slice(tasks, func(i, j int) bool {
+		if tasks[i].CreatedAt.Equal(tasks[j].CreatedAt) {
+			return tasks[i].ID.String() < tasks[j].ID.String()
+		}
 		return tasks[i].CreatedAt.Before(tasks[j].CreatedAt)
 	})
 	return tasks, nil
@@ -527,6 +530,9 @@ func (m *MemoryStore) DequeueQueuedTasks(_ context.Context, serverID uuid.UUID) 
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID.String() < out[j].ID.String()
+		}
 		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
 	return out, nil

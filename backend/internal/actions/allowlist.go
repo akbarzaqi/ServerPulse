@@ -55,7 +55,7 @@ func IsRiskyAction(action string) bool {
 }
 
 // ValidateAction enforces the strict action allowlist, safe target regex, docker.logs tail bounds,
-// and agent-advertised capabilities (when present and non-empty).
+// and agent-advertised capabilities (failing closed when capabilities are present with empty allowlists).
 func ValidateAction(action string, params map[string]any, caps *servers.Capabilities) error {
 	if !IsAllowedAction(action) {
 		return fmt.Errorf("%w: %q", ErrUnknownAction, action)
@@ -73,7 +73,7 @@ func ValidateAction(action string, params map[string]any, caps *servers.Capabili
 		if err := validateTargetName(target); err != nil {
 			return err
 		}
-		if caps != nil && len(caps.AllowedServices) > 0 && !containsString(caps.AllowedServices, target) {
+		if caps != nil && !containsString(caps.AllowedServices, target) {
 			return fmt.Errorf("%w: service %q", ErrTargetNotAllowed, target)
 		}
 		return nil
@@ -86,7 +86,7 @@ func ValidateAction(action string, params map[string]any, caps *servers.Capabili
 		if err := validateTargetName(target); err != nil {
 			return err
 		}
-		if caps != nil && len(caps.AllowedContainers) > 0 && !containsString(caps.AllowedContainers, target) {
+		if caps != nil && !containsString(caps.AllowedContainers, target) {
 			return fmt.Errorf("%w: container %q", ErrTargetNotAllowed, target)
 		}
 		return nil
@@ -99,7 +99,7 @@ func ValidateAction(action string, params map[string]any, caps *servers.Capabili
 		if err := validateTargetName(target); err != nil {
 			return err
 		}
-		if caps != nil && len(caps.AllowedContainers) > 0 && !containsString(caps.AllowedContainers, target) {
+		if caps != nil && !containsString(caps.AllowedContainers, target) {
 			return fmt.Errorf("%w: container %q", ErrTargetNotAllowed, target)
 		}
 		if _, err := parseDockerLogsTail(params); err != nil {
@@ -112,11 +112,24 @@ func ValidateAction(action string, params map[string]any, caps *servers.Capabili
 	}
 }
 
-// normalizeParams returns a shallow copy of params with defaults applied (e.g. docker.logs tail=100).
+// normalizeParams returns a shallow copy of params with canonical target keys and defaults applied
+// (e.g. target -> service/container, docker.logs tail=100).
 func normalizeParams(action string, params map[string]any) map[string]any {
 	out := make(map[string]any, len(params)+1)
 	for k, v := range params {
 		out[k] = v
+	}
+	switch action {
+	case ActionServiceRestart:
+		if target, err := extractTarget(params, "service"); err == nil && target != "" {
+			out["service"] = target
+			delete(out, "target")
+		}
+	case ActionDockerStart, ActionDockerStop, ActionDockerLogs:
+		if target, err := extractTarget(params, "container"); err == nil && target != "" {
+			out["container"] = target
+			delete(out, "target")
+		}
 	}
 	if action == ActionDockerLogs {
 		tail, err := parseDockerLogsTail(params)
