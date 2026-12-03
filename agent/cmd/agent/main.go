@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -114,6 +115,7 @@ func run(args []string) error {
 	backoff := client.NewBackoff(time.Second, time.Minute)
 	var nextAttempt time.Time
 	taskSlots := make(chan struct{}, maxConcurrentTasks) // slow tasks must not stall collection
+	var taskWG sync.WaitGroup
 
 	interval := cfg.IntervalDuration()
 	ticker := time.NewTicker(interval)
@@ -123,6 +125,7 @@ func run(args []string) error {
 	for {
 		select {
 		case <-ctx.Done():
+			taskWG.Wait()
 			return nil
 		case <-ticker.C:
 		}
@@ -143,14 +146,20 @@ func run(args []string) error {
 		for _, t := range resp.Tasks {
 			select {
 			case taskSlots <- struct{}{}:
+				taskWG.Add(1)
 				go func(t client.QueuedTask) {
+					defer taskWG.Done()
 					defer func() { <-taskSlots }()
 					handleTask(ctx, cl, exec, t)
 				}(t)
 			default:
 				slog.Warn("task workers busy; reporting task as failed", "task", t.ID)
+				taskWG.Add(1)
 				go func(t client.QueuedTask) {
-					_ = cl.ReportTaskResult(ctx, t.ID, executor.StatusFailed,
+					defer taskWG.Done()
+					reportCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					_ = cl.ReportTaskResult(reportCtx, t.ID, executor.StatusFailed,
 						executor.ExecutionResult{Status: executor.StatusFailed, Output: "agent busy; retry later"})
 				}(t)
 			}
@@ -166,7 +175,9 @@ func handleTask(ctx context.Context, cl *client.Client, exec *executor.Executor,
 	if err != nil {
 		slog.Warn("task failed", "task", t.ID, "action", t.Action, "error", err)
 	}
-	if rerr := cl.ReportTaskResult(ctx, t.ID, res.Status, res); rerr != nil {
+	reportCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if rerr := cl.ReportTaskResult(reportCtx, t.ID, res.Status, res); rerr != nil {
 		slog.Error("report task result failed", "task", t.ID, "error", rerr)
 	}
 }

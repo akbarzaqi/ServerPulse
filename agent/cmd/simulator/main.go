@@ -32,16 +32,18 @@ type demoAgent struct {
 	services        []string
 	containers      []string
 	cpu, ram, disk  float64
+	diskStep        float64
+	spikeEvery      int
 }
 
 // Mirrors backend/internal/demo/seeder.go DemoServers().
 var demoAgents = []demoAgent{
-	{"20000000-0000-4000-8000-000000000001", "demo-secret-prod-api-01", []string{"nginx", "serverpulse-api", "postgresql"}, []string{"api-gateway", "auth-service"}, 42, 58, 48},
-	{"20000000-0000-4000-8000-000000000002", "demo-secret-prod-db-01", []string{"postgresql", "pgbouncer"}, []string{"timescaledb", "pg-exporter"}, 35, 72, 58},
-	{"20000000-0000-4000-8000-000000000003", "demo-secret-prod-worker-01", []string{"worker-daemon", "redis"}, []string{"job-worker", "scheduler"}, 54, 61, 41},
-	{"20000000-0000-4000-8000-000000000004", "demo-secret-staging-web-01", []string{"nginx", "node-web"}, []string{"web-frontend"}, 22, 40, 36},
-	{"20000000-0000-4000-8000-000000000005", "demo-secret-staging-api-01", []string{"nginx", "serverpulse-api"}, []string{"api-staging"}, 28, 45, 39},
-	{"20000000-0000-4000-8000-000000000006", "demo-secret-dev-cache-01", []string{"redis"}, []string{"redis-cache"}, 14, 32, 25},
+	{"20000000-0000-4000-8000-000000000001", "demo-secret-prod-api-01", []string{"nginx", "serverpulse-api", "postgresql"}, []string{"api-gateway", "auth-service"}, 42, 58, 48, 0, 20},
+	{"20000000-0000-4000-8000-000000000002", "demo-secret-prod-db-01", []string{"postgresql", "pgbouncer"}, []string{"timescaledb", "pg-exporter"}, 35, 72, 86, 0.002, 0},
+	{"20000000-0000-4000-8000-000000000003", "demo-secret-prod-worker-01", []string{"worker-daemon", "redis"}, []string{"job-worker", "scheduler"}, 54, 61, 41, 0, 0},
+	{"20000000-0000-4000-8000-000000000004", "demo-secret-staging-web-01", []string{"nginx", "node-web"}, []string{"web-frontend"}, 22, 40, 36, 0, 0},
+	{"20000000-0000-4000-8000-000000000005", "demo-secret-staging-api-01", []string{"nginx", "serverpulse-api"}, []string{"api-staging"}, 28, 45, 39, 0, 0},
+	{"20000000-0000-4000-8000-000000000006", "demo-secret-dev-cache-01", []string{"redis"}, []string{"redis-cache"}, 14, 32, 25, 0, 0},
 }
 
 type simRunner struct{}
@@ -52,19 +54,22 @@ func (simRunner) Run(_ context.Context, name string, args ...string) ([]byte, er
 
 // simAgent is one virtual agent: a metric generator, ring buffer and simulated executor.
 type simAgent struct {
-	cl       *client.Client
-	exec     *executor.Executor
-	caps     *client.Capabilities
-	rb       *buffer.Ring[client.MetricSample]
-	cpu, ram float64
-	disk     float64
-	boot     time.Time
-	rng      *rand.Rand
+	cl         *client.Client
+	exec       *executor.Executor
+	caps       *client.Capabilities
+	rb         *buffer.Ring[client.MetricSample]
+	cpu, ram   float64
+	disk       float64
+	diskStep   float64
+	spikeEvery int
+	ticks      int
+	boot       time.Time
+	rng        *rand.Rand
 }
 
-func newSimAgent(baseURL, id, secret string, services, containers []string, cpu, ram, disk float64, seed int64) *simAgent {
+func newSimAgent(baseURL, id, secret string, services, containers []string, cpu, ram, disk float64, seed int64, opts ...client.Option) *simAgent {
 	return &simAgent{
-		cl:   client.New(baseURL, id, secret),
+		cl:   client.New(baseURL, id, secret, opts...),
 		exec: executor.New(services, containers, executor.WithRunner(simRunner{})),
 		caps: &client.Capabilities{AllowedServices: services, AllowedContainers: containers},
 		rb:   buffer.New[client.MetricSample](buffer.DefaultCapacity),
@@ -78,12 +83,22 @@ func clamp(v float64) float64 { return math.Max(0, math.Min(100, v)) }
 
 func (a *simAgent) sample() client.MetricSample {
 	now := time.Now().UTC()
+	a.ticks++
 	wave := math.Sin(float64(now.Unix())/300) * 6
+	cpuVal := a.cpu + wave + a.rng.NormFloat64()*3
+	if a.spikeEvery > 0 && a.ticks%a.spikeEvery == 0 {
+		cpuVal = 90 + a.rng.Float64()*6
+	}
+	diskVal := a.disk + a.rng.Float64()*0.05
+	if a.diskStep > 0 {
+		a.disk = clamp(a.disk + a.diskStep)
+		diskVal = a.disk
+	}
 	return client.MetricSample{
 		Time:      now,
-		CPU:       clamp(a.cpu + wave + a.rng.NormFloat64()*3),
+		CPU:       clamp(cpuVal),
 		RAM:       clamp(a.ram + a.rng.NormFloat64()*1.2),
-		Disk:      clamp(a.disk + a.rng.Float64()*0.05),
+		Disk:      clamp(diskVal),
 		NetIn:     int64(200_000 + a.rng.Intn(800_000)),
 		NetOut:    int64(100_000 + a.rng.Intn(500_000)),
 		Load1m:    math.Max(0, a.cpu/25+a.rng.NormFloat64()*0.2),
@@ -172,6 +187,8 @@ func runDemo(ctx context.Context, url string, interval time.Duration) {
 		go func(i int, d demoAgent) {
 			defer wg.Done()
 			a := newSimAgent(url, d.agentID, d.secret, d.services, d.containers, d.cpu, d.ram, d.disk, int64(i+1))
+			a.diskStep = d.diskStep
+			a.spikeEvery = d.spikeEvery
 			backoff := client.NewBackoff(time.Second, time.Minute)
 			wait := time.Duration(rand.Int63n(int64(interval)))
 			for {
@@ -222,7 +239,13 @@ func percentile(sorted []time.Duration, p float64) time.Duration {
 }
 
 func runLoad(ctx context.Context, url string, count int, interval, duration time.Duration, email, password string) error {
-	hc := &http.Client{Timeout: 30 * time.Second}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 512
+	tr.MaxIdleConnsPerHost = 512
+	hc := &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: tr,
+	}
 	token, err := adminToken(ctx, hc, url, email, password)
 	if err != nil {
 		return err
@@ -252,7 +275,7 @@ func runLoad(ctx context.Context, url string, count int, interval, duration time
 				return
 			}
 			a := newSimAgent(url, creds.AgentID, creds.AgentSecret, []string{"nginx"}, []string{"app"},
-				10+rand.Float64()*60, 30+rand.Float64()*50, 20+rand.Float64()*50, int64(i)+runID)
+				10+rand.Float64()*60, 30+rand.Float64()*50, 20+rand.Float64()*50, int64(i)+runID, client.WithHTTPClient(hc))
 			agentsMu.Lock()
 			agents = append(agents, a)
 			agentsMu.Unlock()

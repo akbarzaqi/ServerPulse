@@ -27,12 +27,12 @@ type Collector struct {
 func New() *Collector {
 	c := &Collector{}
 	_, _ = cpu.Percent(0, false)
-	c.readNet(time.Now())
+	c.readNet(context.Background(), time.Now())
 	return c
 }
 
-func (c *Collector) readNet(now time.Time) (inRate, outRate int64) {
-	counters, err := net.IOCounters(false)
+func (c *Collector) readNet(ctx context.Context, now time.Time) (inRate, outRate int64) {
+	counters, err := net.IOCountersWithContext(ctx, false)
 	if err != nil || len(counters) == 0 {
 		return 0, 0
 	}
@@ -60,7 +60,7 @@ func (c *Collector) Collect(ctx context.Context) client.MetricSample {
 	if d, err := disk.UsageWithContext(ctx, "/"); err == nil {
 		s.Disk = d.UsedPercent
 	}
-	s.NetIn, s.NetOut = c.readNet(now)
+	s.NetIn, s.NetOut = c.readNet(ctx, now)
 	if l, err := load.AvgWithContext(ctx); err == nil {
 		s.Load1m = l.Load1
 	}
