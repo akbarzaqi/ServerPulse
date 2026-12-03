@@ -229,7 +229,11 @@ func (h *Hub) ClientCount() int {
 
 // ServeWS authenticates and upgrades an HTTP request to a WebSocket stream (WS /api/v1/ws).
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
-	if _, ok := auth.ClaimsFromContext(r.Context()); !ok && h.verifier != nil {
+	if _, ok := auth.ClaimsFromContext(r.Context()); !ok {
+		if h.verifier == nil {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
 		token := extractToken(r)
 		if token == "" {
 			writeJSONError(w, http.StatusUnauthorized, "missing authentication token")
@@ -288,7 +292,12 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 			return
 		case msg, ok := <-c.send:
 			if !ok {
-				_ = conn.Close(websocket.StatusPolicyViolation, "slow consumer")
+				select {
+				case <-h.done:
+					_ = conn.Close(websocket.StatusGoingAway, "hub shutting down")
+				default:
+					_ = conn.Close(websocket.StatusPolicyViolation, "slow consumer")
+				}
 				return
 			}
 			writeCtx, cancelWrite := context.WithTimeout(readCtx, h.writeTimeout)

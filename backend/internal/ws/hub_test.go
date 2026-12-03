@@ -142,12 +142,13 @@ func TestWSHubBroadcastsToAuthenticatedClients(t *testing.T) {
 	}
 }
 
-func TestWSHubDropsSlowClientWithoutBlocking(t *testing.T) {
+func TestWSHubFailsClosedWithoutVerifier(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	defer func() { _ = rdb.Close() }()
 
-	hub := ws.NewHub(rdb, ws.WithClientBuffer(2))
+	// Hub configured without a TokenVerifier must fail closed on unauthenticated requests.
+	hub := ws.NewHub(rdb)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -161,30 +162,121 @@ func TestWSHubDropsSlowClientWithoutBlocking(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
 
-	// Connect a client that reads actively.
+	_, resp, err := websocket.Dial(ctx, wsURL, nil)
+	if err == nil {
+		t.Fatal("expected unauthenticated dial without verifier to fail")
+	}
+	if resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("expected 401 Unauthorized, got %d (err=%v)", status, err)
+	}
+}
+
+func TestWSHubDropsSlowClientWithoutBlocking(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+
+	authSvc, accessToken := newTestAuthService(t, rdb)
+
+	hub := ws.NewHub(
+		rdb,
+		ws.WithTokenVerifier(authSvc.ParseAccessToken),
+		ws.WithClientBuffer(2),
+		ws.WithWriteTimeout(2*time.Second),
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub.Start: %v", err)
+	}
+	defer func() { _ = hub.Close() }()
+
+	srv := httptest.NewServer(http.HandlerFunc(hub.ServeWS))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "?token=" + accessToken
+
+	// Connect a slow client that never reads from the socket.
+	slowConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial slow client: %v", err)
+	}
+	defer func() { _ = slowConn.CloseNow() }()
+
+	// Connect a fast client that continuously reads messages.
 	fastConn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("dial fast client: %v", err)
 	}
 	defer func() { _ = fastConn.CloseNow() }()
+	fastConn.SetReadLimit(1 << 20)
 
 	deadline := time.Now().Add(2 * time.Second)
-	for hub.ClientCount() < 1 && time.Now().Before(deadline) {
+	for hub.ClientCount() < 2 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-
-	// Publish a single event and verify fast client receives it.
-	if err := hub.Publish(ctx, ws.Event{Type: "metric.update", Payload: map[string]any{"cpu": 10.0}}); err != nil {
-		t.Fatalf("Publish: %v", err)
+	if got := hub.ClientCount(); got != 2 {
+		t.Fatalf("expected 2 connected clients, got %d", got)
 	}
 
-	readCtx, readCancel := context.WithTimeout(ctx, 2*time.Second)
-	_, data, err := fastConn.Read(readCtx)
-	readCancel()
-	if err != nil {
-		t.Fatalf("fast client read: %v", err)
+	fastGotSentinel := make(chan struct{}, 1)
+	fastReadErr := make(chan error, 1)
+	go func() {
+		for {
+			_, data, err := fastConn.Read(ctx)
+			if err != nil {
+				fastReadErr <- err
+				return
+			}
+			if strings.Contains(string(data), "sentinel.final") {
+				select {
+				case fastGotSentinel <- struct{}{}:
+				default:
+				}
+				return
+			}
+		}
+	}()
+
+	// Burst large payloads so slowConn stalls on TCP backpressure and overflows its 2-slot send channel.
+	blob := strings.Repeat("x", 64*1024)
+	for i := 0; i < 64 && hub.ClientCount() > 1; i++ {
+		if err := hub.Publish(ctx, ws.Event{
+			Type:    "metric.update",
+			Payload: map[string]any{"seq": i, "blob": blob},
+		}); err != nil {
+			t.Fatalf("Publish burst %d: %v", i, err)
+		}
 	}
-	if !strings.Contains(string(data), "metric.update") {
-		t.Fatalf("unexpected message: %s", string(data))
+
+	// Wait for the slow client to be evicted.
+	evictDeadline := time.Now().Add(3 * time.Second)
+	for hub.ClientCount() > 1 && time.Now().Before(evictDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := hub.ClientCount(); got != 1 {
+		t.Fatalf("expected slow client to be evicted (ClientCount=1), got %d", got)
+	}
+
+	// Publish a sentinel event and verify fastConn still receives it unblocked.
+	if err := hub.Publish(ctx, ws.Event{
+		Type:    "sentinel.final",
+		Payload: map[string]any{"ok": true},
+	}); err != nil {
+		t.Fatalf("Publish sentinel: %v", err)
+	}
+
+	select {
+	case <-fastGotSentinel:
+		// Success: fast client received sentinel after slow client was evicted.
+	case err := <-fastReadErr:
+		t.Fatalf("fast client read failed: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for fast client to receive sentinel event")
 	}
 }
