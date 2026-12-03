@@ -101,7 +101,7 @@ When deploying with `DEMO_MODE=false`:
   - Offline (no Postgres): `70.2%` total statement coverage, `0` data races.
   - With live `timescale/timescaledb:latest-pg16` (`TEST_DATABASE_URL`): `84.5%` total statement coverage, `0` data races.
 - **Agent unit + race suite (`cd agent && go test -count=1 ./... -race`):** All tests pass (`buffer`, `client`, `executor`), static Linux `serverpulse-agent` and `serverpulse-simulator` build cleanly (`CGO_ENABLED=0`).
-- **Frontend (`cd web && pnpm test && pnpm typecheck && pnpm build`):** `24/24` Vitest unit/component tests pass, `tsc --noEmit` exits `0`, and `next build` generates all 9 routes.
+- **Frontend (`cd web && pnpm test && pnpm typecheck && pnpm build`):** `25/25` Vitest unit/component tests pass, `tsc --noEmit` exits `0`, and `next build` generates all 9 routes.
 - **500-Agent Load Test (`serverpulse-simulator --mode load --url http://localhost:8080 --count 500 --interval 10s --duration 60s`):**
   - Agents enrolled: `500` (`enroll failures: 0`)
   - Ingest requests over 60s: `2998` (`errors: 0`, `0.00%` error rate)
