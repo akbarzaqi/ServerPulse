@@ -35,26 +35,19 @@ export class ApiError extends Error {
   }
 }
 
-// The backend sets an HttpOnly refresh cookie but exposes no refresh endpoint, so the access
-// token cannot be silently renewed. It lives in memory; sessionStorage (tab-scoped, never
-// localStorage) is a fallback so a page reload does not log the user out.
-const STORAGE_KEY = "sp_access_token";
+// Access tokens live strictly in JS module memory; silent renewal uses the HttpOnly
+// refresh cookie via POST /api/v1/auth/refresh.
+const NO_REFRESH_PATHS = new Set(["/auth/login", "/auth/demo-login", "/auth/refresh"]);
 let accessToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+let refreshPromise: Promise<TokenResponse> | null = null;
 
 export function getToken(): string | null {
-  if (accessToken) return accessToken;
-  if (typeof window !== "undefined") {
-    accessToken = window.sessionStorage.getItem(STORAGE_KEY);
-  }
   return accessToken;
 }
 
 export function setToken(token: string | null): void {
   accessToken = token;
-  if (typeof window === "undefined") return;
-  if (token) window.sessionStorage.setItem(STORAGE_KEY, token);
-  else window.sessionStorage.removeItem(STORAGE_KEY);
 }
 
 export function onUnauthorized(fn: (() => void) | null): void {
@@ -66,6 +59,20 @@ interface RequestOptions {
   body?: unknown;
   query?: Record<string, string | number | undefined>;
   auth?: boolean;
+  _retried?: boolean;
+}
+
+async function refreshSession(): Promise<TokenResponse> {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = request<TokenResponse>("/auth/refresh", {
+    method: "POST",
+    auth: false,
+  })
+    .then(storeSession)
+    .finally(() => {
+      refreshPromise = null;
+    });
+  return refreshPromise;
 }
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -105,8 +112,19 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
       data && typeof data === "object" && "error" in data && typeof data.error === "string"
         ? data.error
         : `Request failed (${res.status})`;
-    // Only a rejected *session* ends it; a failed login attempt (auth:false) must not.
-    if (res.status === 401 && opts.auth !== false) {
+
+    // Attempt one silent refresh on 401 for authenticated endpoints before ending the session.
+    if (res.status === 401 && opts.auth !== false && !NO_REFRESH_PATHS.has(path)) {
+      if (!opts._retried) {
+        try {
+          await refreshSession();
+          return await request<T>(path, { ...opts, _retried: true });
+        } catch {
+          setToken(null);
+          unauthorizedHandler?.();
+          throw new ApiError(res.status, message);
+        }
+      }
       setToken(null);
       unauthorizedHandler?.();
     }
@@ -132,6 +150,8 @@ export const api = {
       ? request<TokenResponse>("/auth/demo-login", { method: "POST", auth: false }).then(storeSession)
       : api.login(DEMO_ACCOUNTS[role].email, DEMO_ACCOUNTS[role].password),
 
+  refresh: refreshSession,
+
   logout: async () => {
     try {
       await request<unknown>("/auth/logout", { method: "POST" });
@@ -139,7 +159,12 @@ export const api = {
       setToken(null);
     }
   },
-  me: () => request<User>("/auth/me"),
+  me: async () => {
+    if (!getToken()) {
+      await refreshSession();
+    }
+    return request<User>("/auth/me");
+  },
 
   listServers: (q: { tag?: string; status?: string; search?: string } = {}) =>
     request<ListResponse<Server>>("/servers", { query: q }),

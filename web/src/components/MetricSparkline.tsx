@@ -9,7 +9,7 @@ export function MetricSparkline({
 }) {
   if (values.length < 2) {
     return (
-      <span className="inline-flex h-6 w-20 items-center justify-center text-xs text-slate-500">
+      <span className="inline-flex h-6 w-20 items-center justify-center text-xs text-slate-400">
         —
       </span>
     );

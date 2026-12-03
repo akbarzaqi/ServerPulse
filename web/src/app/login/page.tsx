@@ -103,7 +103,7 @@ export default function LoginPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="admin@serverpulse.local"
-              className="mt-1.5 w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+              className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400"
             />
           </div>
 
@@ -119,14 +119,14 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="mt-1.5 w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
+              className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400"
             />
           </div>
 
           <button
             type="submit"
             disabled={busy !== null}
-            className="w-full rounded bg-sky-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-600 disabled:opacity-50"
+            className="w-full rounded bg-sky-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
           >
             {busy === "credentials" ? "Signing in…" : "Sign in"}
           </button>
@@ -153,7 +153,7 @@ export default function LoginPage() {
                   type="button"
                   disabled={busy !== null}
                   onClick={() => handleDemo(item.role)}
-                  className="flex w-full flex-col items-start rounded border border-slate-700 bg-slate-900/80 px-3.5 py-2.5 text-left transition hover:border-sky-500 hover:bg-slate-800 disabled:opacity-50"
+                  className="flex w-full flex-col items-start rounded border border-slate-500 bg-slate-900/80 px-3.5 py-2.5 text-left transition hover:border-sky-400 hover:bg-slate-800 disabled:opacity-50"
                 >
                   <span className="text-sm font-semibold text-slate-100">
                     {busy === item.role ? `Signing in as ${item.title}…` : item.title}

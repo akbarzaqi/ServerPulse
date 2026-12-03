@@ -21,6 +21,7 @@ export default function UsersPage() {
   const [role, setRole] = useState<Role>("viewer");
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadUsers = useCallback(async () => {
     if (!isAdmin) {
@@ -48,6 +49,7 @@ export default function UsersPage() {
     if (!isAdmin) return;
     setCreating(true);
     setFormError(null);
+    setStatusMessage(null);
     try {
       const created = await api.createUser({
         email: email.trim(),
@@ -58,6 +60,7 @@ export default function UsersPage() {
       setEmail("");
       setPassword("");
       setRole("viewer");
+      setStatusMessage(`Created user ${created.email} (${created.role}).`);
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : "Failed to create user.");
     } finally {
@@ -66,9 +69,11 @@ export default function UsersPage() {
   };
 
   const handleRoleChange = async (targetUser: User, nextRole: Role) => {
+    setStatusMessage(null);
     try {
       const updated = await api.updateUser(targetUser.id, { role: nextRole });
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+      setStatusMessage(`Updated role for ${updated.email} to ${updated.role}.`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to update user role.");
     }
@@ -76,9 +81,13 @@ export default function UsersPage() {
 
   const handleToggleActive = async (targetUser: User) => {
     const nextActive = !(targetUser.is_active ?? true);
+    setStatusMessage(null);
     try {
       const updated = await api.updateUser(targetUser.id, { is_active: nextActive });
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+      setStatusMessage(
+        `${(updated.is_active ?? true) ? "Activated" : "Deactivated"} user ${updated.email}.`,
+      );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to update user status.");
     }
@@ -107,6 +116,18 @@ export default function UsersPage() {
         </p>
       </div>
 
+      <div
+        role="status"
+        aria-live="polite"
+        className={
+          statusMessage
+            ? "rounded-lg border border-emerald-700/70 bg-emerald-950/50 px-4 py-2.5 text-xs text-emerald-200"
+            : "sr-only"
+        }
+      >
+        {statusMessage ?? ""}
+      </div>
+
       {error && <ErrorAlert message={error} onRetry={() => void loadUsers()} />}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
@@ -121,6 +142,7 @@ export default function UsersPage() {
           ) : (
             <div className="overflow-x-auto rounded-lg border border-slate-800 bg-[#111827]">
               <table className="min-w-full divide-y divide-slate-800 text-left text-sm">
+                <caption className="sr-only">Registered ServerPulse users and roles</caption>
                 <thead className="bg-slate-900/90 text-xs uppercase tracking-wider text-slate-400">
                   <tr>
                     <th scope="col" className="px-4 py-3 font-medium">Email</th>
@@ -148,7 +170,7 @@ export default function UsersPage() {
                             value={u.role}
                             disabled={isSelf}
                             onChange={(e) => void handleRoleChange(u, e.target.value as Role)}
-                            className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 disabled:opacity-50"
+                            className="rounded border border-slate-500 bg-slate-950 px-2 py-1 text-xs text-slate-100 disabled:opacity-50"
                           >
                             <option value="admin">admin</option>
                             <option value="operator">operator</option>
@@ -166,7 +188,7 @@ export default function UsersPage() {
                             type="button"
                             disabled={isSelf}
                             onClick={() => void handleToggleActive(u)}
-                            className="rounded border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-500 disabled:cursor-not-allowed disabled:opacity-40"
+                            className="rounded border border-slate-500 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             {active ? "Deactivate" : "Activate"}
                           </button>
@@ -200,7 +222,7 @@ export default function UsersPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="operator@company.com"
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+                className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-400"
               />
             </div>
 
@@ -216,7 +238,7 @@ export default function UsersPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Minimum 8 characters"
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+                className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-400"
               />
             </div>
 
@@ -228,7 +250,7 @@ export default function UsersPage() {
                 id="create-user-role"
                 value={role}
                 onChange={(e) => setRole(e.target.value as Role)}
-                className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
               >
                 <option value="viewer">viewer (read-only)</option>
                 <option value="operator">operator (run/request actions)</option>
@@ -239,7 +261,7 @@ export default function UsersPage() {
             <button
               type="submit"
               disabled={creating}
-              className="w-full rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-600 disabled:opacity-50"
+              className="w-full rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
             >
               {creating ? "Creating…" : "Create User"}
             </button>

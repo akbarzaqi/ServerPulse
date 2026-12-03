@@ -46,14 +46,15 @@ export default function AlertsPage() {
   const [scopeTag, setScopeTag] = useState("production");
   const [metric, setMetric] = useState<RuleMetric>("cpu");
   const [operator, setOperator] = useState<RuleOperator>("gt");
-  const [threshold, setThreshold] = useState<number>(85);
-  const [durationSec, setDurationSec] = useState<number>(60);
-  const [cooldownSec, setCooldownSec] = useState<number>(300);
+  const [threshold, setThreshold] = useState<string>("85");
+  const [durationSec, setDurationSec] = useState<string>("60");
+  const [cooldownSec, setCooldownSec] = useState<string>("300");
   const [severity, setSeverity] = useState<Severity>("warning");
   const [remediateAction, setRemediateAction] = useState<string>("");
   const [remediateTarget, setRemediateTarget] = useState<string>("");
   const [ruleSubmitting, setRuleSubmitting] = useState(false);
   const [ruleError, setRuleError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -134,13 +135,31 @@ export default function AlertsPage() {
       return;
     }
 
+    const parsedThreshold = Number(threshold.trim());
+    if (threshold.trim() === "" || !Number.isFinite(parsedThreshold)) {
+      setRuleError("Threshold must be a valid number.");
+      return;
+    }
+
+    const parsedDuration = Number(durationSec.trim());
+    if (durationSec.trim() === "" || !Number.isFinite(parsedDuration) || parsedDuration < 0) {
+      setRuleError("Duration must be a non-negative number.");
+      return;
+    }
+
+    const parsedCooldown = Number(cooldownSec.trim());
+    if (cooldownSec.trim() === "" || !Number.isFinite(parsedCooldown) || parsedCooldown < 0) {
+      setRuleError("Cooldown must be a non-negative number.");
+      return;
+    }
+
     const payload: Partial<CreateRuleInput> = {
       name,
       metric,
       operator,
-      threshold: Number(threshold),
-      duration_sec: Math.max(0, Number(durationSec) || 0),
-      cooldown_sec: Math.max(0, Number(cooldownSec) || 0),
+      threshold: parsedThreshold,
+      duration_sec: Math.round(parsedDuration),
+      cooldown_sec: Math.round(parsedCooldown),
       severity,
       channel: "telegram",
       enabled: true,
@@ -164,12 +183,14 @@ export default function AlertsPage() {
 
     setRuleSubmitting(true);
     setRuleError(null);
+    setStatusMessage(null);
     try {
       const created = await api.createRule(payload);
       setRules((prev) => [created, ...prev]);
       setRuleName("");
       setRemediateAction("");
       setRemediateTarget("");
+      setStatusMessage(`Created alert rule "${created.name}".`);
     } catch (err) {
       setRuleError(err instanceof ApiError ? err.message : "Failed to create alert rule.");
     } finally {
@@ -179,9 +200,11 @@ export default function AlertsPage() {
 
   const handleToggleRule = async (rule: AlertRule) => {
     if (!isAdmin) return;
+    setStatusMessage(null);
     try {
       const updated = await api.updateRule(rule.id, { enabled: !rule.enabled });
       setRules((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setStatusMessage(`${updated.enabled ? "Enabled" : "Disabled"} alert rule "${updated.name}".`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to update alert rule.");
     }
@@ -189,9 +212,12 @@ export default function AlertsPage() {
 
   const handleDeleteRule = async (ruleId: string) => {
     if (!isAdmin) return;
+    setStatusMessage(null);
+    const targetName = rules.find((r) => r.id === ruleId)?.name ?? ruleId;
     try {
       await api.deleteRule(ruleId);
       setRules((prev) => prev.filter((r) => r.id !== ruleId));
+      setStatusMessage(`Deleted alert rule "${targetName}".`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to delete alert rule.");
     }
@@ -212,7 +238,7 @@ export default function AlertsPage() {
             aria-label="Alert status filter"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+            className="rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
           >
             <option value="all">All statuses</option>
             <option value="firing">Firing only</option>
@@ -223,7 +249,7 @@ export default function AlertsPage() {
             aria-label="Alert severity filter"
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value)}
-            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+            className="rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
           >
             <option value="all">All severities</option>
             <option value="critical">Critical</option>
@@ -231,6 +257,18 @@ export default function AlertsPage() {
             <option value="info">Info</option>
           </select>
         </div>
+      </div>
+
+      <div
+        role="status"
+        aria-live="polite"
+        className={
+          statusMessage
+            ? "rounded-lg border border-emerald-700/70 bg-emerald-950/50 px-4 py-2.5 text-xs text-emerald-200"
+            : "sr-only"
+        }
+      >
+        {statusMessage ?? ""}
       </div>
 
       {error && <ErrorAlert message={error} onRetry={() => void loadData()} />}
@@ -244,6 +282,7 @@ export default function AlertsPage() {
           <LoadingSkeleton rows={4} label="Loading alerts" />
         ) : groupedAlerts.length === 0 ? (
           <EmptyState
+            headingLevel="h3"
             title="No alerts match current filters"
             description="Active threshold breaches, anomalies, and disk capacity warnings will appear here grouped by server."
           />
@@ -312,8 +351,11 @@ export default function AlertsPage() {
             Configured Alert Rules ({rules.length})
           </h2>
 
-          {rules.length === 0 ? (
+          {loading ? (
+            <LoadingSkeleton rows={3} label="Loading alert rules" />
+          ) : rules.length === 0 ? (
             <EmptyState
+              headingLevel="h3"
               title="No alert rules configured"
               description="Admins can define threshold rules and optional bounded auto-remediation."
             />
@@ -354,7 +396,7 @@ export default function AlertsPage() {
                       <button
                         type="button"
                         onClick={() => void handleToggleRule(rule)}
-                        className="rounded border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-500"
+                        className="rounded border border-slate-500 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-300"
                       >
                         {rule.enabled ? "Disable" : "Enable"}
                       </button>
@@ -398,7 +440,7 @@ export default function AlertsPage() {
                   value={ruleName}
                   onChange={(e) => setRuleName(e.target.value)}
                   placeholder="e.g. High CPU Sustained"
-                  className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+                  className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-400"
                 />
               </div>
 
@@ -411,7 +453,7 @@ export default function AlertsPage() {
                     id="rule-metric"
                     value={metric}
                     onChange={(e) => setMetric(e.target.value as RuleMetric)}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
                   >
                     <option value="cpu">cpu (%)</option>
                     <option value="ram">ram (%)</option>
@@ -430,7 +472,7 @@ export default function AlertsPage() {
                     id="rule-operator"
                     value={operator}
                     onChange={(e) => setOperator(e.target.value as RuleOperator)}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
                   >
                     <option value="gt">&gt; (gt)</option>
                     <option value="gte">&gt;= (gte)</option>
@@ -450,8 +492,8 @@ export default function AlertsPage() {
                     type="number"
                     step="any"
                     value={threshold}
-                    onChange={(e) => setThreshold(Number(e.target.value))}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100 tabular-nums"
+                    onChange={(e) => setThreshold(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100 tabular-nums"
                   />
                 </div>
                 <div>
@@ -463,8 +505,8 @@ export default function AlertsPage() {
                     type="number"
                     min={0}
                     value={durationSec}
-                    onChange={(e) => setDurationSec(Number(e.target.value))}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100 tabular-nums"
+                    onChange={(e) => setDurationSec(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100 tabular-nums"
                   />
                 </div>
                 <div>
@@ -476,8 +518,8 @@ export default function AlertsPage() {
                     type="number"
                     min={0}
                     value={cooldownSec}
-                    onChange={(e) => setCooldownSec(Number(e.target.value))}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100 tabular-nums"
+                    onChange={(e) => setCooldownSec(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100 tabular-nums"
                   />
                 </div>
               </div>
@@ -491,7 +533,7 @@ export default function AlertsPage() {
                     id="rule-severity"
                     value={severity}
                     onChange={(e) => setSeverity(e.target.value as Severity)}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
                   >
                     <option value="info">info</option>
                     <option value="warning">warning</option>
@@ -507,7 +549,7 @@ export default function AlertsPage() {
                     id="rule-scope"
                     value={scopeType}
                     onChange={(e) => setScopeType(e.target.value as "all" | "server" | "tag")}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
                   >
                     <option value="all">All servers</option>
                     <option value="tag">By tag</option>
@@ -527,7 +569,7 @@ export default function AlertsPage() {
                     value={scopeTag}
                     onChange={(e) => setScopeTag(e.target.value)}
                     placeholder="production"
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-400"
                   />
                 </div>
               )}
@@ -541,7 +583,7 @@ export default function AlertsPage() {
                     id="rule-server"
                     value={scopeServerId}
                     onChange={(e) => setScopeServerId(e.target.value)}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
                   >
                     {servers.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -560,7 +602,7 @@ export default function AlertsPage() {
                   id="rule-remediate"
                   value={remediateAction}
                   onChange={(e) => setRemediateAction(e.target.value)}
-                  className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                  className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
                 >
                   <option value="">None (alert only)</option>
                   <option value="service.restart">service.restart</option>
@@ -580,7 +622,7 @@ export default function AlertsPage() {
                     value={remediateTarget}
                     onChange={(e) => setRemediateTarget(e.target.value)}
                     placeholder={remediateAction === "service.restart" ? "nginx" : "api-gateway"}
-                    className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-400"
                   />
                 </div>
               )}
@@ -588,7 +630,7 @@ export default function AlertsPage() {
               <button
                 type="submit"
                 disabled={ruleSubmitting}
-                className="w-full rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-600 disabled:opacity-50"
+                className="w-full rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
               >
                 {ruleSubmitting ? "Creating…" : "Create Rule"}
               </button>

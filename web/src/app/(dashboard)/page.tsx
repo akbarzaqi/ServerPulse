@@ -189,7 +189,7 @@ export default function OverviewPage() {
           onClick={() => setEnrollOpen(true)}
           disabled={!isAdmin}
           title={isAdmin ? "Enroll a new host agent" : "Admin role required to enroll servers"}
-          className="rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-50"
+          className="rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-50"
         >
           + Add Server
         </button>
@@ -251,7 +251,7 @@ export default function OverviewPage() {
             className={`rounded border px-2.5 py-1 text-xs font-medium ${
               selectedTag === "all"
                 ? "border-sky-600 bg-sky-950 text-sky-200"
-                : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500"
+                : "border-slate-500 bg-slate-900 text-slate-200 hover:border-slate-400"
             }`}
           >
             All
@@ -265,7 +265,7 @@ export default function OverviewPage() {
               className={`rounded border px-2.5 py-1 text-xs font-medium ${
                 selectedTag === tag
                   ? "border-sky-600 bg-sky-950 text-sky-200"
-                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500"
+                  : "border-slate-500 bg-slate-900 text-slate-200 hover:border-slate-400"
               }`}
             >
               {tag}
@@ -278,7 +278,7 @@ export default function OverviewPage() {
             aria-label="Status filter"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+            className="rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
           >
             <option value="all">All statuses</option>
             <option value="online">Online only</option>
@@ -291,7 +291,7 @@ export default function OverviewPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search host, IP, or tag…"
-            className="w-56 rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+            className="w-56 rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-400"
           />
         </div>
       </section>
@@ -311,7 +311,7 @@ export default function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setEnrollOpen(true)}
-                className="rounded bg-sky-700 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-600"
+                className="rounded bg-sky-700 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-800"
               >
                 + Add Server
               </button>
@@ -321,6 +321,7 @@ export default function OverviewPage() {
       ) : (
         <div className="overflow-x-auto rounded-lg border border-slate-800 bg-[#111827]">
           <table className="min-w-full divide-y divide-slate-800 text-left text-sm">
+            <caption className="sr-only">Enrolled servers and live telemetry</caption>
             <thead className="bg-slate-900/90 text-xs uppercase tracking-wider text-slate-400">
               <tr>
                 <th scope="col" className="px-4 py-3 font-medium">Server</th>

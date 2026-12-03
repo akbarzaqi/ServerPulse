@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { cloneElement, isValidElement, useState, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlertEvent, AlertRule, AuditEntry, DiskPrediction, Server, Task, User } from "@/lib/types";
 
@@ -132,6 +132,7 @@ import ApprovalsPage from "@/app/(dashboard)/approvals/page";
 import AuditPage from "@/app/(dashboard)/audit/page";
 import UsersPage from "@/app/(dashboard)/users/page";
 import { MetricChart } from "@/components/MetricChart";
+import { Modal } from "@/components/Modal";
 
 const sampleServers: Server[] = [
   {
@@ -615,5 +616,238 @@ describe("ServerPulse Dashboard UI", () => {
     expect(Number.isFinite(cxEarly)).toBe(true);
     expect(Number.isFinite(cxLate)).toBe(true);
     expect(cxLate).toBeGreaterThan(cxEarly);
+  });
+
+  it("Modal retains focus across parent re-renders, traps Tab/Shift+Tab, wires aria-describedby, and restores focus on close", () => {
+    function ModalHarness() {
+      const [open, setOpen] = useState(false);
+      const [wsTick, setWsTick] = useState(0);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open Dialog
+          </button>
+          <button type="button" onClick={() => setWsTick((t) => t + 1)}>
+            Simulate WS Render ({wsTick})
+          </button>
+          <Modal
+            open={open}
+            onClose={() => setOpen(false)}
+            title="Accessible Modal"
+            description="Helper description for dialog"
+          >
+            <input aria-label="Modal field" />
+            <button type="button">Confirm Action</button>
+          </Modal>
+        </div>
+      );
+    }
+
+    render(<ModalHarness />);
+    const openBtn = screen.getByRole("button", { name: "Open Dialog" });
+    openBtn.focus();
+    fireEvent.click(openBtn);
+
+    const dialog = screen.getByRole("dialog");
+    const descId = dialog.getAttribute("aria-describedby");
+    expect(descId).toBeTruthy();
+    expect(document.getElementById(descId!)).toHaveTextContent("Helper description for dialog");
+
+    const closeBtn = screen.getByRole("button", { name: /close accessible modal/i });
+    const field = screen.getByLabelText("Modal field");
+    const confirmBtn = screen.getByRole("button", { name: "Confirm Action" });
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Move focus into the input and trigger a parent re-render with a new inline onClose
+    field.focus();
+    expect(document.activeElement).toBe(field);
+    fireEvent.click(screen.getByRole("button", { name: /simulate ws render/i }));
+    expect(document.activeElement).toBe(field);
+
+    // Tab wrap from last -> first and Shift+Tab wrap from first -> last
+    confirmBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(closeBtn);
+
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(confirmBtn);
+
+    // Escape closes and restores focus to the trigger button
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(openBtn);
+  });
+
+  it("ignores stale out-of-order range responses, keeps snapshot cards live via WS, and validates SafeActionsDrawer tailLines", async () => {
+    let resolve24h!: (val: unknown) => void;
+    let resolve7d!: (val: unknown) => void;
+
+    mockApi.getServer.mockResolvedValue(sampleServers[0]);
+    mockApi.metrics.mockImplementation((_id: string, range: string) => {
+      if (range === "24h") {
+        return new Promise((r) => {
+          resolve24h = r;
+        });
+      }
+      if (range === "7d") {
+        return new Promise((r) => {
+          resolve7d = r;
+        });
+      }
+      return Promise.resolve({
+        server_id: "srv-prod-1",
+        range: "1h",
+        source: "metrics",
+        points: [
+          {
+            time: "2026-12-03T10:25:00Z",
+            cpu: 35.0,
+            ram: 50.0,
+            disk: 40.0,
+            net_in: 1000,
+            net_out: 500,
+            uptime_sec: 3600,
+          },
+        ],
+      });
+    });
+    mockApi.prediction.mockResolvedValue(samplePrediction);
+    mockApi.listAlerts.mockResolvedValue({ items: [], count: 0 });
+    mockApi.listTasks.mockResolvedValue({ items: [], count: 0 });
+
+    render(<ServerDetailPage />);
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByLabelText("Latest host snapshot")).getByText("35.0%"),
+      ).toBeInTheDocument();
+    });
+
+    // Trigger 24h then 7d before 24h resolves; resolve 7d first, then stale 24h
+    fireEvent.click(screen.getByRole("button", { name: "24h" }));
+    fireEvent.click(screen.getByRole("button", { name: "7d" }));
+
+    await act(async () => {
+      resolve7d({
+        server_id: "srv-prod-1",
+        range: "7d",
+        source: "metrics_1m",
+        points: [
+          {
+            time: "2026-12-01T10:00:00Z",
+            cpu: 77.0,
+            ram: 50.0,
+            disk: 40.0,
+            net_in: 1000,
+            net_out: 500,
+          },
+        ],
+      });
+    });
+
+    expect(screen.getByRole("button", { name: "7d" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "24h" })).toHaveAttribute("aria-pressed", "false");
+
+    await act(async () => {
+      resolve24h({
+        server_id: "srv-prod-1",
+        range: "24h",
+        source: "metrics_1m",
+        points: [
+          {
+            time: "2026-12-02T10:00:00Z",
+            cpu: 22.0,
+            ram: 50.0,
+            disk: 40.0,
+            net_in: 1000,
+            net_out: 500,
+          },
+        ],
+      });
+    });
+
+    // Stale 24h response must not overwrite active 7d selection
+    expect(screen.getByRole("button", { name: "7d" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "24h" })).toHaveAttribute("aria-pressed", "false");
+
+    // WS metric.update updates top snapshot cards even while viewing 7d
+    act(() => {
+      wsHandler?.({
+        type: "metric.update",
+        server_id: "srv-prod-1",
+        timestamp: "2026-12-03T10:35:00Z",
+        payload: {
+          time: "2026-12-03T10:35:00Z",
+          cpu: 88.8,
+          ram: 61.0,
+          disk: 41.0,
+          net_in: 1500,
+          net_out: 900,
+          uptime_sec: 7200,
+        },
+      });
+    });
+    expect(
+      within(screen.getByLabelText("Latest host snapshot")).getByText("88.8%"),
+    ).toBeInTheDocument();
+
+    // Open Safe Actions drawer and test clearing tailLines without snapping to 0
+    fireEvent.click(screen.getByRole("button", { name: /safe actions/i }));
+    fireEvent.change(screen.getByLabelText(/^action$/i), { target: { value: "docker.logs" } });
+    const tailInput = screen.getByLabelText(/tail lines/i) as HTMLInputElement;
+    fireEvent.change(tailInput, { target: { value: "" } });
+    expect(tailInput.value).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: /run action/i }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Tail lines must be a whole number between 1 and 200.",
+    );
+    expect(mockApi.createAction).not.toHaveBeenCalled();
+  });
+
+  it("shows clipboard fallback error in EnrollServerModal when navigator.clipboard is unavailable", async () => {
+    mockApi.listServers.mockResolvedValue({ items: sampleServers, count: 3 });
+    mockApi.listAlerts.mockResolvedValue({ items: [], count: 0 });
+    mockApi.metrics.mockResolvedValue({
+      server_id: "srv-prod-1",
+      range: "1h",
+      source: "metrics",
+      points: [],
+    });
+    mockApi.createEnrollToken.mockResolvedValueOnce({
+      id: "tok-2",
+      token: "raw-token-no-clip",
+      server_name: "prod-edge-01",
+      tags: ["production"],
+      expires_at: "2026-12-03T11:00:00Z",
+    });
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+
+    try {
+      render(<OverviewPage />);
+      await waitFor(() => {
+        expect(screen.getByText("prod-api-01")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /add server/i }));
+      fireEvent.change(screen.getByLabelText(/server name/i), { target: { value: "prod-edge-01" } });
+      fireEvent.click(screen.getByRole("button", { name: /generate token/i }));
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /copy command/i })).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /copy command/i }));
+      expect(
+        screen.getByText("Clipboard unavailable — copy the command manually"),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /copied!/i })).not.toBeInTheDocument();
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      }
+    }
   });
 });

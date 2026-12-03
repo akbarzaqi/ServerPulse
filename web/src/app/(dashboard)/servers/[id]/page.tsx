@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MetricChart } from "@/components/MetricChart";
 import { SafeActionsDrawer } from "@/components/SafeActionsDrawer";
 import { ErrorAlert, LoadingSkeleton } from "@/components/StateBlocks";
@@ -37,15 +37,18 @@ export default function ServerDetailPage() {
   const [range, setRange] = useState<MetricRange>("1h");
   const [source, setSource] = useState<string>("metrics");
   const [points, setPoints] = useState<MetricPoint[]>([]);
+  const [latestSample, setLatestSample] = useState<MetricPoint | null>(null);
   const [prediction, setPrediction] = useState<DiskPrediction | null>(null);
   const [alerts, setAlerts] = useState<AlertEvent[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const rangeSeqRef = useRef(0);
 
   const loadAll = useCallback(async () => {
     if (!serverId) return;
+    const reqSeq = ++rangeSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -56,14 +59,19 @@ export default function ServerDetailPage() {
         api.listAlerts({ server_id: serverId, limit: 25 }),
         api.listTasks({ server_id: serverId, limit: 25 }),
       ]);
+      if (reqSeq !== rangeSeqRef.current) return;
       setServer(srv);
       setRange("1h");
       setPoints(metricsRes.points);
+      setLatestSample(
+        metricsRes.points.length > 0 ? metricsRes.points[metricsRes.points.length - 1] : null,
+      );
       setSource(metricsRes.source);
       setPrediction(predRes);
       setAlerts(alertRes.items);
       setTasks(taskRes.items);
     } catch (err) {
+      if (reqSeq !== rangeSeqRef.current) return;
       setError(err instanceof ApiError ? err.message : "Failed to load server telemetry.");
     } finally {
       setLoading(false);
@@ -75,13 +83,20 @@ export default function ServerDetailPage() {
   }, [loadAll]);
 
   const handleRangeChange = async (nextRange: MetricRange) => {
-    setRange(nextRange);
     if (!serverId) return;
+    const reqSeq = ++rangeSeqRef.current;
+    setError(null);
     try {
       const res = await api.metrics(serverId, nextRange);
+      if (reqSeq !== rangeSeqRef.current) return;
+      setRange(nextRange);
       setPoints(res.points);
       setSource(res.source);
+      if (nextRange === "1h" && res.points.length > 0) {
+        setLatestSample(res.points[res.points.length - 1]);
+      }
     } catch (err) {
+      if (reqSeq !== rangeSeqRef.current) return;
       setError(err instanceof ApiError ? err.message : "Failed to switch metrics range.");
     }
   };
@@ -91,21 +106,22 @@ export default function ServerDetailPage() {
 
     if (event.type === "metric.update") {
       const s = event.payload;
+      const nextPt: MetricPoint = {
+        time: s.time || event.timestamp,
+        cpu: s.cpu,
+        ram: s.ram,
+        disk: s.disk,
+        net_in: s.net_in,
+        net_out: s.net_out,
+        load_1m: s.load_1m,
+        uptime_sec: s.uptime_sec,
+      };
       setServer((prev) =>
         prev ? { ...prev, status: "online", last_seen: s.time || event.timestamp } : prev,
       );
+      setLatestSample(nextPt);
       if (range === "1h") {
         setPoints((prev) => {
-          const nextPt: MetricPoint = {
-            time: s.time || event.timestamp,
-            cpu: s.cpu,
-            ram: s.ram,
-            disk: s.disk,
-            net_in: s.net_in,
-            net_out: s.net_out,
-            load_1m: s.load_1m,
-            uptime_sec: s.uptime_sec,
-          };
           if (prev.length > 0 && prev[prev.length - 1].time === nextPt.time) {
             return [...prev.slice(0, -1), nextPt];
           }
@@ -149,7 +165,7 @@ export default function ServerDetailPage() {
     }
   });
 
-  const latestPoint = points.length > 0 ? points[points.length - 1] : null;
+  const latestPoint = latestSample ?? (points.length > 0 ? points[points.length - 1] : null);
   const firingAnomalies = useMemo(
     () => alerts.filter((a) => a.kind === "anomaly"),
     [alerts],
@@ -180,7 +196,7 @@ export default function ServerDetailPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <Link href="/" className="text-xs font-medium text-sky-400 hover:underline">
+          <Link href="/" className="inline-flex min-h-6 items-center px-2 py-1 text-xs font-medium text-sky-400 hover:underline">
             ← Back to Overview
           </Link>
           <div className="mt-2 flex flex-wrap items-center gap-3">
@@ -209,7 +225,7 @@ export default function ServerDetailPage() {
           <div
             role="group"
             aria-label="Telemetry time range"
-            className="inline-flex rounded border border-slate-700 bg-slate-900 p-0.5"
+            className="inline-flex rounded border border-slate-500 bg-slate-900 p-0.5"
           >
             {RANGES.map((r) => (
               <button
@@ -231,7 +247,7 @@ export default function ServerDetailPage() {
           <button
             type="button"
             onClick={() => setActionsOpen(true)}
-            className="rounded bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-600"
+            className="rounded bg-sky-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-800"
           >
             Safe Actions
           </button>
@@ -297,45 +313,50 @@ export default function ServerDetailPage() {
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <MetricChart
-          title="CPU Utilization (%)"
-          unit="percent"
-          range={range}
-          points={points}
-          metricKey="cpu"
-          anomalies={firingAnomalies}
-          series={[{ key: "cpu", label: "CPU", color: "#38bdf8" }]}
-        />
-        <MetricChart
-          title="Memory Utilization (%)"
-          unit="percent"
-          range={range}
-          points={points}
-          metricKey="ram"
-          anomalies={firingAnomalies}
-          series={[{ key: "ram", label: "RAM", color: "#34d399" }]}
-        />
-        <MetricChart
-          title="Disk Usage (%)"
-          unit="percent"
-          range={range}
-          points={points}
-          metricKey="disk"
-          series={[{ key: "disk", label: "Disk", color: "#fbbf24" }]}
-        />
-        <MetricChart
-          title="Network I/O"
-          unit="bytes"
-          range={range}
-          points={points}
-          metricKey="net_in"
-          series={[
-            { key: "net_in", label: "Net In", color: "#38bdf8" },
-            { key: "net_out", label: "Net Out", color: "#a78bfa" },
-          ]}
-        />
-      </div>
+      <section aria-labelledby="telemetry-charts-heading">
+        <h2 id="telemetry-charts-heading" className="sr-only">
+          Telemetry Charts
+        </h2>
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <MetricChart
+            title="CPU Utilization (%)"
+            unit="percent"
+            range={range}
+            points={points}
+            metricKey="cpu"
+            anomalies={firingAnomalies}
+            series={[{ key: "cpu", label: "CPU", color: "#38bdf8" }]}
+          />
+          <MetricChart
+            title="Memory Utilization (%)"
+            unit="percent"
+            range={range}
+            points={points}
+            metricKey="ram"
+            anomalies={firingAnomalies}
+            series={[{ key: "ram", label: "RAM", color: "#34d399" }]}
+          />
+          <MetricChart
+            title="Disk Usage (%)"
+            unit="percent"
+            range={range}
+            points={points}
+            metricKey="disk"
+            series={[{ key: "disk", label: "Disk", color: "#fbbf24" }]}
+          />
+          <MetricChart
+            title="Network I/O"
+            unit="bytes"
+            range={range}
+            points={points}
+            metricKey="net_in"
+            series={[
+              { key: "net_in", label: "Net In", color: "#38bdf8" },
+              { key: "net_out", label: "Net Out", color: "#a78bfa" },
+            ]}
+          />
+        </div>
+      </section>
 
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-lg border border-slate-800 bg-[#111827] p-4">
@@ -350,7 +371,7 @@ export default function ServerDetailPage() {
               <p className="text-xs font-medium text-slate-300">Allowed Services</p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {(server.capabilities?.allowed_services ?? []).length === 0 ? (
-                  <span className="text-xs text-slate-500">None reported</span>
+                  <span className="text-xs text-slate-400">None reported</span>
                 ) : (
                   server.capabilities?.allowed_services.map((s) => (
                     <code
@@ -367,7 +388,7 @@ export default function ServerDetailPage() {
               <p className="text-xs font-medium text-slate-300">Allowed Containers</p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {(server.capabilities?.allowed_containers ?? []).length === 0 ? (
-                  <span className="text-xs text-slate-500">None reported</span>
+                  <span className="text-xs text-slate-400">None reported</span>
                 ) : (
                   server.capabilities?.allowed_containers.map((c) => (
                     <code
@@ -388,7 +409,7 @@ export default function ServerDetailPage() {
             Recent Host Alerts ({alerts.length})
           </h2>
           {alerts.length === 0 ? (
-            <p className="mt-3 text-xs text-slate-500">No recent alerts for this server.</p>
+            <p className="mt-3 text-xs text-slate-400">No recent alerts for this server.</p>
           ) : (
             <ul className="mt-3 space-y-2">
               {alerts.slice(0, 6).map((al) => (
@@ -420,7 +441,12 @@ export default function ServerDetailPage() {
         server={server}
         userRole={user?.role ?? "viewer"}
         tasks={tasks}
-        onTaskCreated={(tk) => setTasks((prev) => [tk, ...prev])}
+        onTaskCreated={(tk) =>
+          setTasks((prev) => {
+            const exists = prev.some((t) => t.id === tk.id);
+            return exists ? prev.map((t) => (t.id === tk.id ? tk : t)) : [tk, ...prev];
+          })
+        }
       />
     </div>
   );

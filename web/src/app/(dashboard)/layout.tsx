@@ -81,7 +81,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
       <div className="mx-auto flex min-h-[calc(100vh-2rem)] max-w-[1440px] flex-col md:flex-row">
         <header className="border-b border-slate-800 bg-[#111827] px-4 py-3 md:hidden">
           <div className="flex items-center justify-between gap-3">
-            <Link href="/" className="font-mono text-sm font-bold tracking-wider text-sky-400">
+            <Link href="/" className="inline-flex min-h-6 items-center px-2 py-1 font-mono text-sm font-bold tracking-wider text-sky-400">
               SERVERPULSE
             </Link>
             <div className="flex items-center gap-2">
@@ -91,7 +91,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
                 aria-expanded={mobileMenuOpen}
                 aria-controls="mobile-nav"
                 onClick={() => setMobileMenuOpen((v) => !v)}
-                className="rounded border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-200"
+                className="rounded border border-slate-500 px-2.5 py-1 text-xs font-medium text-slate-200"
               >
                 {mobileMenuOpen ? "Close" : "Menu"}
               </button>
@@ -106,10 +106,10 @@ function DashboardShell({ children }: { children: ReactNode }) {
                   href={item.href}
                   aria-current={isActive(item.href) ? "page" : undefined}
                   onClick={() => setMobileMenuOpen(false)}
-                  className={`block rounded px-3 py-2 text-sm font-medium ${
+                  className={`block rounded border px-3 py-2 text-sm font-medium ${
                     isActive(item.href)
-                      ? "bg-sky-950/80 text-sky-200"
-                      : "text-slate-300 hover:bg-slate-800"
+                      ? "border-sky-700/60 bg-sky-950/80 text-sky-200"
+                      : "border-transparent text-slate-300 hover:bg-slate-800"
                   }`}
                 >
                   {item.label}
@@ -120,7 +120,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => void logout()}
-                  className="rounded border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                  className="rounded border border-slate-500 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
                 >
                   Sign out
                 </button>
@@ -132,7 +132,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
         <aside className="hidden w-60 shrink-0 flex-col justify-between border-r border-slate-800 bg-[#111827] p-4 md:flex">
           <div className="space-y-6">
             <div>
-              <Link href="/" className="font-mono text-sm font-bold tracking-wider text-sky-400">
+              <Link href="/" className="inline-flex min-h-6 items-center px-2 py-1 font-mono text-sm font-bold tracking-wider text-sky-400">
                 SERVERPULSE
               </Link>
               <p className="mt-0.5 text-xs text-slate-400">Fleet &amp; Ops Console</p>
@@ -169,7 +169,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => void logout()}
-                  className="text-xs font-medium text-slate-400 hover:text-white"
+                  className="inline-flex min-h-6 items-center rounded border border-slate-500 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
                 >
                   Sign out
                 </button>
@@ -198,9 +198,13 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0a0f1a] text-sm text-slate-400">
+      <main
+        role="status"
+        aria-live="polite"
+        className="flex min-h-screen items-center justify-center bg-[#0a0f1a] text-sm text-slate-400"
+      >
         Verifying session…
-      </div>
+      </main>
     );
   }
 

@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, getToken, onUnauthorized, setToken } from "./api";
+import { api, onUnauthorized, setToken } from "./api";
 import type { Role, User } from "./types";
 
 interface AuthContextValue {
@@ -31,12 +31,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
 
   const refreshUser = useCallback(async () => {
-    const token = getToken();
-    if (!token) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
     try {
       const profile = await api.me();
       setUser(profile);

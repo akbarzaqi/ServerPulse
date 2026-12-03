@@ -21,6 +21,7 @@ export default function ApprovalsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [tab, setTab] = useState<"pending" | "all">("pending");
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -83,10 +84,14 @@ export default function ApprovalsPage() {
     if (!isAdmin) return;
     setBusyTaskId(taskId);
     setError(null);
+    setStatusMessage(null);
     try {
       const updated =
         decision === "approve" ? await api.approveTask(taskId) : await api.rejectTask(taskId);
       setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setStatusMessage(
+        `${decision === "approve" ? "Approved" : "Rejected"} task ${formatShortId(taskId)}.`,
+      );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : `Failed to ${decision} task.`);
     } finally {
@@ -111,14 +116,13 @@ export default function ApprovalsPage() {
         </div>
 
         <div
-          role="tablist"
+          role="group"
           aria-label="Approval views"
-          className="inline-flex rounded border border-slate-700 bg-slate-900 p-0.5"
+          className="inline-flex rounded border border-slate-500 bg-slate-900 p-0.5"
         >
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === "pending"}
+            aria-pressed={tab === "pending"}
             onClick={() => setTab("pending")}
             className={`rounded px-3 py-1.5 text-xs font-semibold tabular-nums ${
               tab === "pending" ? "bg-sky-700 text-white" : "text-slate-300 hover:text-white"
@@ -128,8 +132,7 @@ export default function ApprovalsPage() {
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={tab === "all"}
+            aria-pressed={tab === "all"}
             onClick={() => setTab("all")}
             className={`rounded px-3 py-1.5 text-xs font-semibold tabular-nums ${
               tab === "all" ? "bg-sky-700 text-white" : "text-slate-300 hover:text-white"
@@ -138,6 +141,18 @@ export default function ApprovalsPage() {
             All Action Tasks ({tasks.length})
           </button>
         </div>
+      </div>
+
+      <div
+        role="status"
+        aria-live="polite"
+        className={
+          statusMessage
+            ? "rounded-lg border border-emerald-700/70 bg-emerald-950/50 px-4 py-2.5 text-xs text-emerald-200"
+            : "sr-only"
+        }
+      >
+        {statusMessage ?? ""}
       </div>
 
       {!isAdmin && (
@@ -220,7 +235,7 @@ export default function ApprovalsPage() {
                         type="button"
                         disabled={approveDisabled}
                         onClick={() => void handleDecision(task.id, "approve")}
-                        className="rounded bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="rounded bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         Approve
                       </button>

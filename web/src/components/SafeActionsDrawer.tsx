@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ApiError, api } from "@/lib/api";
 import { formatDateTime, formatTaskResult } from "@/lib/format";
 import {
@@ -33,15 +33,21 @@ export function SafeActionsDrawer({
   tasks,
   onTaskCreated,
 }: SafeActionsDrawerProps) {
-  const allowedServices = server.capabilities?.allowed_services ?? [];
-  const allowedContainers = server.capabilities?.allowed_containers ?? [];
+  const allowedServices = useMemo(
+    () => server.capabilities?.allowed_services ?? [],
+    [server.capabilities?.allowed_services],
+  );
+  const allowedContainers = useMemo(
+    () => server.capabilities?.allowed_containers ?? [],
+    [server.capabilities?.allowed_containers],
+  );
   const isProduction = server.tags.includes("production");
   const canExecute = userRole === "admin" || userRole === "operator";
 
   const [action, setAction] = useState<ActionName>("service.list");
   const [selectedService, setSelectedService] = useState(allowedServices[0] ?? "");
   const [selectedContainer, setSelectedContainer] = useState(allowedContainers[0] ?? "");
-  const [tailLines, setTailLines] = useState<number>(100);
+  const [tailLines, setTailLines] = useState<string>("100");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Task | null>(null);
@@ -54,6 +60,18 @@ export function SafeActionsDrawer({
       allowedContainers.includes(prev) ? prev : (allowedContainers[0] ?? ""),
     );
   }, [allowedServices, allowedContainers]);
+
+  useEffect(() => {
+    if (!open) {
+      setError(null);
+      setFeedback(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    setError(null);
+    setFeedback(null);
+  }, [server.id]);
 
   const spec = SAFE_ACTIONS[action];
   const needsService = spec.target === "service";
@@ -69,7 +87,12 @@ export function SafeActionsDrawer({
     if (needsService) params.service = selectedService;
     if (needsContainer) params.container = selectedContainer;
     if (action === "docker.logs") {
-      params.tail = Math.min(200, Math.max(1, Number(tailLines) || 100));
+      const parsedTail = Number(tailLines.trim());
+      if (tailLines.trim() === "" || !Number.isInteger(parsedTail) || parsedTail < 1 || parsedTail > 200) {
+        setError("Tail lines must be a whole number between 1 and 200.");
+        return;
+      }
+      params.tail = parsedTail;
     }
 
     setSubmitting(true);
@@ -149,7 +172,7 @@ export function SafeActionsDrawer({
               value={action}
               onChange={(e) => setAction(e.target.value as ActionName)}
               disabled={!canExecute}
-              className="mt-1.5 w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
+              className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
             >
               {ACTION_KEYS.map((key) => (
                 <option key={key} value={key}>
@@ -175,7 +198,7 @@ export function SafeActionsDrawer({
                   value={selectedService}
                   onChange={(e) => setSelectedService(e.target.value)}
                   disabled={!canExecute}
-                  className="mt-1.5 w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
+                  className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
                 >
                   {allowedServices.map((svc) => (
                     <option key={svc} value={svc}>
@@ -202,7 +225,7 @@ export function SafeActionsDrawer({
                   value={selectedContainer}
                   onChange={(e) => setSelectedContainer(e.target.value)}
                   disabled={!canExecute}
-                  className="mt-1.5 w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
+                  className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
                 >
                   {allowedContainers.map((ctr) => (
                     <option key={ctr} value={ctr}>
@@ -225,9 +248,9 @@ export function SafeActionsDrawer({
                 min={1}
                 max={200}
                 value={tailLines}
-                onChange={(e) => setTailLines(Number(e.target.value))}
+                onChange={(e) => setTailLines(e.target.value)}
                 disabled={!canExecute}
-                className="mt-1.5 w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 tabular-nums disabled:opacity-50"
+                className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 tabular-nums disabled:opacity-50"
               />
             </div>
           )}
@@ -235,7 +258,7 @@ export function SafeActionsDrawer({
           <button
             type="submit"
             disabled={!canExecute || missingTarget || submitting}
-            className="w-full rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-50"
+            className="w-full rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {submitting
               ? "Dispatching…"
@@ -250,7 +273,7 @@ export function SafeActionsDrawer({
             Recent Server Tasks ({tasks.length})
           </h3>
           {tasks.length === 0 ? (
-            <p className="mt-2 rounded border border-dashed border-slate-800 px-3 py-4 text-center text-xs text-slate-500">
+            <p className="mt-2 rounded border border-dashed border-slate-800 px-3 py-4 text-center text-xs text-slate-400">
               No actions have been executed on this server yet.
             </p>
           ) : (

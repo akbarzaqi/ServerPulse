@@ -113,7 +113,7 @@ export function MetricChart({
       </div>
 
       {chartData.length === 0 ? (
-        <div className="flex h-[220px] items-center justify-center rounded border border-dashed border-slate-800 text-xs text-slate-500">
+        <div className="flex h-[220px] items-center justify-center rounded border border-dashed border-slate-800 text-xs text-slate-400">
           No telemetry samples available for this range.
         </div>
       ) : (
@@ -125,7 +125,8 @@ export function MetricChart({
                 dataKey="tsMs"
                 type="number"
                 domain={["dataMin", "dataMax"]}
-                stroke="#64748b"
+                stroke="#94a3b8"
+                tick={{ fill: "#94a3b8" }}
                 fontSize={11}
                 tickLine={false}
                 axisLine={false}
@@ -133,7 +134,8 @@ export function MetricChart({
                 tickFormatter={(value: number) => formatChartTime(value, range)}
               />
               <YAxis
-                stroke="#64748b"
+                stroke="#94a3b8"
+                tick={{ fill: "#94a3b8" }}
                 fontSize={11}
                 tickLine={false}
                 axisLine={false}

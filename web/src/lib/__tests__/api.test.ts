@@ -34,12 +34,23 @@ describe("ServerPulse API client", () => {
     onUnauthorized(null);
   });
 
-  it("handles 401 on authenticated calls by clearing token and invoking onUnauthorized", async () => {
+  it("stores access token strictly in memory without using sessionStorage", () => {
+    window.sessionStorage.clear();
+    setToken("mem-only-jwt");
+    expect(getToken()).toBe("mem-only-jwt");
+    expect(window.sessionStorage.length).toBe(0);
+    setToken(null);
+    expect(getToken()).toBeNull();
+  });
+
+  it("handles 401 on authenticated calls by attempting refresh once, clearing token, and invoking onUnauthorized when refresh fails", async () => {
     setToken("expired-jwt");
     const unauthorizedCb = vi.fn();
     onUnauthorized(unauthorizedCb);
 
-    fetchMock.mockResolvedValueOnce(jsonResponse({ error: "token expired" }, 401));
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ error: "token expired" }, 401))
+      .mockResolvedValueOnce(jsonResponse({ error: "refresh expired" }, 401));
 
     await expect(api.listServers()).rejects.toMatchObject({
       name: "ApiError",
@@ -49,6 +60,71 @@ describe("ServerPulse API client", () => {
 
     expect(getToken()).toBeNull();
     expect(unauthorizedCb).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1][0])).toBe("http://localhost:8080/api/v1/auth/refresh");
+    expect(fetchMock.mock.calls[1][1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[1][1]?.credentials).toBe("include");
+  });
+
+  it("deduplicates concurrent /auth/refresh calls on 401 and retries original requests", async () => {
+    setToken("stale-jwt");
+    const unauthorizedCb = vi.fn();
+    onUnauthorized(unauthorizedCb);
+
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/auth/refresh")) {
+        return jsonResponse({
+          access_token: "fresh-jwt",
+          token_type: "Bearer",
+          expires_in: 900,
+          user: { id: "u-1", email: "admin@demo.local", role: "admin" },
+        });
+      }
+      if (url.includes("/servers")) {
+        return getToken() === "fresh-jwt"
+          ? jsonResponse({ items: [], count: 0 })
+          : jsonResponse({ error: "expired" }, 401);
+      }
+      if (url.includes("/alerts")) {
+        return getToken() === "fresh-jwt"
+          ? jsonResponse({ items: [], count: 0 })
+          : jsonResponse({ error: "expired" }, 401);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const [servers, alerts] = await Promise.all([api.listServers(), api.listAlerts()]);
+    expect(servers.count).toBe(0);
+    expect(alerts.count).toBe(0);
+    expect(getToken()).toBe("fresh-jwt");
+    expect(unauthorizedCb).not.toHaveBeenCalled();
+
+    const refreshCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/auth/refresh"));
+    expect(refreshCalls).toHaveLength(1);
+  });
+
+  it("attempts /auth/refresh on me() when accessToken is null", async () => {
+    setToken(null);
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          access_token: "restored-jwt",
+          token_type: "Bearer",
+          expires_in: 900,
+          user: { id: "u-1", email: "admin@demo.local", role: "admin" },
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ id: "u-1", email: "admin@demo.local", role: "admin" }));
+
+    const profile = await api.me();
+    expect(profile.email).toBe("admin@demo.local");
+    expect(getToken()).toBe("restored-jwt");
+    expect(String(fetchMock.mock.calls[0][0])).toBe("http://localhost:8080/api/v1/auth/refresh");
+    expect(String(fetchMock.mock.calls[1][0])).toBe("http://localhost:8080/api/v1/auth/me");
+    expect((fetchMock.mock.calls[1][1]?.headers as Record<string, string>)?.Authorization).toBe(
+      "Bearer restored-jwt",
+    );
   });
 
   it("does not trigger onUnauthorized on failed login (auth: false)", async () => {

@@ -84,7 +84,7 @@ export default function AuditPage() {
             value={action}
             onChange={(e) => setAction(e.target.value)}
             placeholder="e.g. task.approve"
-            className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+            className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-400"
           />
         </div>
 
@@ -98,7 +98,7 @@ export default function AuditPage() {
             value={actor}
             onChange={(e) => setActor(e.target.value)}
             placeholder="user, system, agent, or UUID"
-            className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+            className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-400"
           />
         </div>
 
@@ -111,7 +111,7 @@ export default function AuditPage() {
             type="datetime-local"
             value={from}
             onChange={(e) => setFrom(e.target.value)}
-            className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+            className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
           />
         </div>
 
@@ -124,21 +124,21 @@ export default function AuditPage() {
             type="datetime-local"
             value={to}
             onChange={(e) => setTo(e.target.value)}
-            className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+            className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
           />
         </div>
 
         <div className="flex items-end gap-2">
           <button
             type="submit"
-            className="flex-1 rounded bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-600"
+            className="flex-1 rounded bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800"
           >
             Apply Filters
           </button>
           <button
             type="button"
             onClick={handleReset}
-            className="rounded border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            className="rounded border border-slate-500 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
           >
             Reset
           </button>
@@ -162,6 +162,7 @@ export default function AuditPage() {
       ) : (
         <div className="overflow-x-auto rounded-lg border border-slate-800 bg-[#111827]">
           <table className="min-w-full divide-y divide-slate-800 text-left text-xs">
+            <caption className="sr-only">Immutable audit log entries</caption>
             <thead className="bg-slate-900/90 uppercase tracking-wider text-slate-400">
               <tr>
                 <th scope="col" className="px-4 py-3 font-medium">ID</th>
