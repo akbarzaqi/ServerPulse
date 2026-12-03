@@ -314,6 +314,18 @@ func TestDiskLinearRegressionPrediction(t *testing.T) {
 		t.Fatalf("expected nil ETA for 2 points spanning <6h, got %.4f", *eta)
 	}
 
+	// 10 points spanning only 30 minutes (< 6h minimum span) -> nil ETA.
+	tenShort := make([]alerts.DiskPoint, 10)
+	for i := 0; i < 10; i++ {
+		tenShort[i] = alerts.DiskPoint{
+			Time:        base.Add(time.Duration(i) * 3 * time.Minute),
+			DiskPercent: 70.0 + float64(i)*0.5,
+		}
+	}
+	if eta, _ := alerts.PredictDiskExhaustion(tenShort); eta != nil {
+		t.Fatalf("expected nil ETA for 10 points spanning 30m (<6h), got %.4f", *eta)
+	}
+
 	// 95% warning helper.
 	eta95, _ := alerts.PredictDiskExhaustionTo(growing, alerts.PredictionTargetWarning)
 	if eta95 == nil {
@@ -487,4 +499,71 @@ func TestStartWorkersCancellation(t *testing.T) {
 	time.Sleep(35 * time.Millisecond)
 	cancel()
 	eval.WaitWorkers()
+}
+
+func TestAnomalyFlatBaselineSpikeSerializesToJSON(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	store := alerts.NewMemoryStore()
+	mStore := metrics.NewMemoryStore()
+	pub := &spyPublisher{}
+
+	serverID := uuid.New()
+	store.SetOnlineServers([]uuid.UUID{serverID})
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	samples := make([]metrics.MetricSample, 0, 41)
+	for i := 0; i < 40; i++ {
+		samples = append(samples, metrics.MetricSample{
+			Time:   now.Add(-time.Duration(41-i) * time.Minute),
+			CPU:    2.0,
+			RAM:    20.0,
+			Load1m: 0.1,
+		})
+	}
+	// Sudden spike on a previously flat 2.0% server.
+	samples = append(samples, metrics.MetricSample{
+		Time:   now.Add(-30 * time.Second),
+		CPU:    95.0,
+		RAM:    20.0,
+		Load1m: 0.1,
+	})
+	if err := mStore.InsertBatch(context.Background(), serverID, samples); err != nil {
+		t.Fatalf("insert samples: %v", err)
+	}
+
+	eval := alerts.NewEvaluator(
+		store,
+		rdb,
+		alerts.NoopNotifier{},
+		pub,
+		alerts.WithMetricsStore(mStore),
+		alerts.WithClock(func() time.Time { return now }),
+	)
+
+	eval.RunAnomalyCheck(context.Background())
+
+	firing, err := store.ListAlerts(context.Background(), alerts.ListAlertsFilter{
+		Status: alerts.StatusFiring,
+		Kind:   alerts.KindAnomaly,
+	})
+	if err != nil {
+		t.Fatalf("list anomaly alerts: %v", err)
+	}
+	if len(firing) != 1 {
+		t.Fatalf("expected 1 anomaly alert for 2.0%% -> 95.0%% spike, got %d", len(firing))
+	}
+
+	if _, err := json.Marshal(firing[0]); err != nil {
+		t.Fatalf("json.Marshal(AlertEvent) failed on zero-variance spike: %v", err)
+	}
+	events := pub.Events()
+	if len(events) != 1 {
+		t.Fatalf("expected 1 ws alert.event, got %d", len(events))
+	}
+	if _, err := json.Marshal(events[0]); err != nil {
+		t.Fatalf("json.Marshal(ws.Event) failed on zero-variance spike: %v", err)
+	}
 }

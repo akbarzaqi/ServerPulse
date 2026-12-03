@@ -11,6 +11,8 @@ const (
 	AnomalyMinFloorCPURAM = 10.0
 	// AnomalyMinFloorLoad is the minimum absolute load delta above baseline mean for load_1m.
 	AnomalyMinFloorLoad = 0.5
+	// AnomalyFlatBaselineZScore is the finite z-score reported when a zero-variance baseline spikes above minFloorDelta.
+	AnomalyFlatBaselineZScore = 999.0
 )
 
 // DetectAnomaly checks whether current is a statistically significant upward anomaly
@@ -45,7 +47,7 @@ func DetectAnomaly(baseline []float64, current float64, minFloorDelta float64) (
 
 	if stdDev == 0 {
 		if current > mean {
-			return true, math.Inf(1)
+			return true, AnomalyFlatBaselineZScore
 		}
 		return false, 0
 	}

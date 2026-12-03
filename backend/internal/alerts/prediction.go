@@ -8,7 +8,7 @@ import (
 const (
 	// PredictionMinPoints is the minimum number of disk samples required for OLS regression.
 	PredictionMinPoints = 2
-	// PredictionMinSpan is the minimum time span required when fewer than 6 points are provided.
+	// PredictionMinSpan is the minimum time span required between the first and last disk sample.
 	PredictionMinSpan = 6 * time.Hour
 	// PredictionTargetFull is the 100% disk exhaustion target.
 	PredictionTargetFull = 100.0
@@ -42,10 +42,7 @@ func PredictDiskExhaustionTo(points []DiskPoint, targetPercent float64) (etaDays
 	})
 
 	span := sorted[len(sorted)-1].Time.Sub(sorted[0].Time)
-	if span <= 0 {
-		return nil, 0
-	}
-	if span < PredictionMinSpan && len(sorted) < 6 {
+	if span < PredictionMinSpan {
 		return nil, 0
 	}
 

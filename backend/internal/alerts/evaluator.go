@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -375,6 +376,10 @@ func (e *Evaluator) handleAnomalyMetric(ctx context.Context, serverID uuid.UUID,
 
 	if !e.acquireWorkerCooldown(ctx, fingerprint, defaultAnomalyCooldown) {
 		return
+	}
+
+	if math.IsInf(zScore, 0) || math.IsNaN(zScore) {
+		zScore = AnomalyFlatBaselineZScore
 	}
 
 	existing, err := e.store.GetFiringAlertByFingerprint(ctx, fingerprint)
