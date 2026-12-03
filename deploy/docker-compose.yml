@@ -28,7 +28,7 @@ services:
   backend:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile.backend
+      dockerfile: backend/Dockerfile
     depends_on:
       timescaledb:
         condition: service_healthy
