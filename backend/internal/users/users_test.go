@@ -243,3 +243,46 @@ func TestUsersCRUDAndBootstrap(t *testing.T) {
 		t.Fatalf("expected user.update audit entry for %s by %s; got %+v", op.ID, adminUser.ID, auditSpy.entries)
 	}
 }
+
+func TestUsersPasswordTooLongAndBootstrapRace(t *testing.T) {
+	store := newMemStore()
+	svc := NewService(store, nil)
+	h := NewHandler(svc)
+
+	adminClaims := auth.Claims{Email: "root@example.com", Role: auth.RoleAdmin}
+	adminClaims.Subject = uuid.New().String()
+
+	// Password > 72 bytes should return 400 Bad Request (ErrInvalidInput), not 500.
+	longPW := string(bytes.Repeat([]byte("a"), 80))
+	payload, _ := json.Marshal(CreateInput{
+		Email:    "longpw@example.com",
+		Password: longPW,
+		Role:     auth.RoleViewer,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewReader(payload))
+	req = req.WithContext(auth.WithClaims(req.Context(), adminClaims))
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /users (>72B password) status = %d, want %d; body = %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+
+	// Simulate concurrent BootstrapAdmin race where Count returns 0 but Create returns ErrEmailExists.
+	raceStore := &raceMemStore{memStore: newMemStore()}
+	raceSvc := NewService(raceStore, nil)
+	if err := raceSvc.BootstrapAdmin(context.Background(), "root@example.com", "StrongAdmin123!"); err != nil {
+		t.Fatalf("BootstrapAdmin should treat ErrEmailExists as no-op, got: %v", err)
+	}
+}
+
+type raceMemStore struct {
+	*memStore
+}
+
+func (r *raceMemStore) Count(_ context.Context) (int64, error) {
+	return 0, nil
+}
+
+func (r *raceMemStore) Create(_ context.Context, _, _, _ string) (User, error) {
+	return User{}, ErrEmailExists
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -215,11 +216,17 @@ func (s *Service) BootstrapAdmin(ctx context.Context, email, password string) er
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
+		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+			return fmt.Errorf("%w: password exceeds maximum length of 72 bytes", ErrInvalidInput)
+		}
 		return fmt.Errorf("bootstrap admin: hash password: %w", err)
 	}
 
 	u, err := s.store.Create(ctx, normalized, string(hash), auth.RoleAdmin)
 	if err != nil {
+		if errors.Is(err, ErrEmailExists) {
+			return nil
+		}
 		return fmt.Errorf("bootstrap admin: create user: %w", err)
 	}
 
@@ -254,6 +261,9 @@ func (s *Service) Create(ctx context.Context, actorID *uuid.UUID, input CreateIn
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
 	if err != nil {
+		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+			return User{}, fmt.Errorf("%w: password exceeds maximum length of 72 bytes", ErrInvalidInput)
+		}
 		return User{}, fmt.Errorf("users service: hash password: %w", err)
 	}
 
@@ -322,7 +332,9 @@ func (s *Service) recordAudit(ctx context.Context, entry audit.Entry) {
 	if s.audit == nil {
 		return
 	}
-	_ = s.audit.Record(ctx, entry)
+	if err := s.audit.Record(ctx, entry); err != nil {
+		slog.ErrorContext(ctx, "failed to record audit log", "action", entry.Action, "target_id", entry.TargetID, "error", err)
+	}
 }
 
 func isValidEmail(email string) bool {

@@ -252,3 +252,41 @@ func TestAuthLoginLogoutAndRBAC(t *testing.T) {
 		t.Fatalf("demo access token invalid or wrong role: claims=%+v err=%v", demoClaims, err)
 	}
 }
+
+func TestParseTokenRejectsEmptySecretAndForwardedHTTPSCookie(t *testing.T) {
+	emptySvc := NewService(platform.Config{JWTSecret: ""}, nil, nil, nil)
+	if _, err := emptySvc.ParseAccessToken("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.abc"); err == nil {
+		t.Fatal("expected ParseAccessToken to reject token when JWTSecret is empty")
+	}
+
+	// Verify X-Forwarded-Proto: https marks the refresh cookie Secure.
+	store := newMemUserStore(User{
+		ID:           uuid.New(),
+		Email:        "https@example.com",
+		PasswordHash: mustHash(t, "SecurePass123!"),
+		Role:         RoleAdmin,
+		IsActive:     true,
+	})
+	svc := NewService(platform.Config{JWTSecret: "test-secret"}, store, nil, nil)
+	h := NewHandler(svc)
+
+	body, _ := json.Marshal(map[string]string{"email": "https@example.com", "password": "SecurePass123!"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(body))
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	h.Login(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	var refreshCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == RefreshCookieName {
+			refreshCookie = c
+			break
+		}
+	}
+	if refreshCookie == nil || !refreshCookie.Secure {
+		t.Fatalf("expected Secure=true refresh cookie behind X-Forwarded-Proto: https, got %+v", refreshCookie)
+	}
+}

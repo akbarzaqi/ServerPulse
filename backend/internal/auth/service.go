@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -382,6 +383,9 @@ func (s *Service) signToken(claims Claims) (string, error) {
 }
 
 func (s *Service) parseToken(tokenStr, expectedType string) (Claims, error) {
+	if len(s.jwtSecret) == 0 {
+		return Claims{}, ErrInvalidToken
+	}
 	if strings.TrimSpace(tokenStr) == "" {
 		return Claims{}, ErrInvalidToken
 	}
@@ -409,5 +413,7 @@ func (s *Service) recordAudit(ctx context.Context, entry audit.Entry) {
 	if s.audit == nil {
 		return
 	}
-	_ = s.audit.Record(ctx, entry)
+	if err := s.audit.Record(ctx, entry); err != nil {
+		slog.ErrorContext(ctx, "failed to record audit log", "action", entry.Action, "target_id", entry.TargetID, "error", err)
+	}
 }
