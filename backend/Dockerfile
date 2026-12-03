@@ -12,12 +12,15 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/serverp
 
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata && \
+    adduser -D -u 10001 serverpulse
 
 WORKDIR /app
 
 COPY --from=builder /out/serverpulse-server /usr/local/bin/serverpulse-server
 COPY --from=builder /src/migrations ./migrations
+
+USER serverpulse
 
 EXPOSE 8080
 

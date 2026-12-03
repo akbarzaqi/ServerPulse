@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -228,7 +229,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 	r.Handle("/metrics", platform.MetricsHandler())
 
 	authLimiter := platform.RateLimitMiddleware(deps.Redis, 20, time.Minute)
-	ingestLimiter := platform.RateLimitMiddleware(deps.Redis, 600, time.Minute)
+	ingestLimiter := platform.RateLimitMiddleware(deps.Redis, resolveIngestRateLimit(), time.Minute)
 
 	r.Route("/api/v1", func(r chi.Router) {
 		// Auth endpoints (rate-limited).
@@ -425,6 +426,16 @@ func makeOfflineCallback(
 	}
 }
 
+func resolveIngestRateLimit() int {
+	const defaultLimit = 6000
+	if raw := strings.TrimSpace(os.Getenv("INGEST_RATE_LIMIT_PER_MIN")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultLimit
+}
+
 func resolveAllowedOrigins() []string {
 	origins := []string{"http://localhost:3000", "http://127.0.0.1:3000"}
 	if appURL := strings.TrimRight(strings.TrimSpace(os.Getenv("NEXT_PUBLIC_APP_URL")), "/"); appURL != "" {
@@ -447,6 +458,7 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Add("Vary", "Origin")
 			origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
 			if origin != "" {
 				if _, ok := allowed[origin]; ok {
@@ -454,7 +466,6 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Agent-ID, X-Agent-Secret")
-					w.Header().Add("Vary", "Origin")
 				}
 			}
 			if r.Method == http.MethodOptions {

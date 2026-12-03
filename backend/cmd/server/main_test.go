@@ -416,12 +416,24 @@ func TestRouterWiringAndEndpoints(t *testing.T) {
 		t.Errorf("expected 1 offline alert, got %d", len(offlineAlerts))
 	}
 
-	// 12. Test resolveAllowedOrigins includes NEXT_PUBLIC_APP_URL and CORS_ALLOWED_ORIGINS.
+	// 12. Test resolveAllowedOrigins and resolveIngestRateLimit + unconditional Vary: Origin.
 	t.Setenv("NEXT_PUBLIC_APP_URL", "https://app.serverpulse.io/")
 	t.Setenv("CORS_ALLOWED_ORIGINS", "https://extra1.example.com, https://extra2.example.com/")
 	origins := resolveAllowedOrigins()
 	if len(origins) < 5 {
 		t.Errorf("expected >= 5 allowed origins, got %v", origins)
+	}
+	if got := resolveIngestRateLimit(); got != 6000 {
+		t.Errorf("default resolveIngestRateLimit() = %d, want 6000", got)
+	}
+	t.Setenv("INGEST_RATE_LIMIT_PER_MIN", "12000")
+	if got := resolveIngestRateLimit(); got != 12000 {
+		t.Errorf("overridden resolveIngestRateLimit() = %d, want 12000", got)
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if got := rec.Header().Get("Vary"); got != "Origin" {
+		t.Errorf("Vary header without Origin = %q, want Origin", got)
 	}
 }
 
