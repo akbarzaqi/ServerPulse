@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/serverpulse/backend/internal/alerts"
 	"github.com/serverpulse/backend/internal/audit"
 	"github.com/serverpulse/backend/internal/auth"
+	"github.com/serverpulse/backend/internal/platform"
 	"github.com/serverpulse/backend/internal/servers"
 	"github.com/serverpulse/backend/internal/ws"
 )
@@ -733,5 +735,456 @@ func TestDequeueAndReportTaskResult(t *testing.T) {
 	}
 	if !foundWS {
 		t.Fatalf("expected ws task.update event")
+	}
+}
+
+func TestValidateActionFailsClosedWhenCapsNilAndEdgeCases(t *testing.T) {
+	// Targeted actions MUST fail closed when capabilities are nil.
+	for _, tc := range []struct {
+		action string
+		params map[string]any
+	}{
+		{ActionServiceRestart, map[string]any{"service": "nginx"}},
+		{ActionDockerStart, map[string]any{"container": "api"}},
+		{ActionDockerStop, map[string]any{"container": "api"}},
+		{ActionDockerLogs, map[string]any{"container": "api"}},
+	} {
+		if err := ValidateAction(tc.action, tc.params, nil); !errors.Is(err, ErrTargetNotAllowed) {
+			t.Fatalf("ValidateAction(%s, caps=nil) = %v, want ErrTargetNotAllowed", tc.action, err)
+		}
+	}
+
+	// Read-only list actions remain allowed with nil capabilities.
+	for _, action := range []string{ActionServiceList, ActionDockerList} {
+		if err := ValidateAction(action, nil, nil); err != nil {
+			t.Fatalf("ValidateAction(%s, caps=nil) = %v, want nil", action, err)
+		}
+	}
+
+	// Target extraction & tail parsing edge cases.
+	caps := &servers.Capabilities{AllowedServices: []string{"nginx"}, AllowedContainers: []string{"api"}}
+	if err := ValidateAction(ActionServiceRestart, map[string]any{"service": "nginx", "target": "other"}, caps); !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("conflicting target err = %v, want ErrInvalidTarget", err)
+	}
+	if err := ValidateAction(ActionServiceRestart, map[string]any{"service": 123}, caps); !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("non-string target err = %v, want ErrInvalidTarget", err)
+	}
+	if err := ValidateAction(ActionDockerLogs, map[string]any{"container": "api", "tail": float64(50.5)}, caps); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("fractional tail err = %v, want ErrInvalidParams", err)
+	}
+	if err := ValidateAction(ActionDockerLogs, map[string]any{"container": "api", "tail": json.Number("10")}, caps); err != nil {
+		t.Fatalf("json.Number tail err = %v, want nil", err)
+	}
+	if got := actionTargetKey(ActionDockerStart, map[string]any{"container": "api"}); got != "docker.start:api" {
+		t.Fatalf("actionTargetKey = %q, want docker.start:api", got)
+	}
+}
+
+func TestActionsHandlerAndStoreErrorPaths(t *testing.T) {
+	env := newTestEnv(t)
+	srv := env.enrollServer(t, "staging-err", []string{"staging"}, servers.Capabilities{
+		AllowedServices:   []string{"nginx"},
+		AllowedContainers: []string{"api"},
+	})
+
+	adminID := uuid.New()
+	adminClaims := auth.Claims{Role: auth.RoleAdmin, Email: "admin@test"}
+	adminClaims.Subject = adminID.String()
+
+	// CreateAction error cases.
+	for _, tc := range []struct {
+		name string
+		path string
+		body string
+		with bool
+		want int
+	}{
+		{"bad server id", "/api/v1/servers/bad/actions", `{"action":"service.list"}`, true, http.StatusBadRequest},
+		{"bad JSON", "/api/v1/servers/" + srv.ServerID.String() + "/actions", `{`, true, http.StatusBadRequest},
+		{"unknown action", "/api/v1/servers/" + srv.ServerID.String() + "/actions", `{"action":"rm.rf"}`, true, http.StatusBadRequest},
+		{"target not allowed", "/api/v1/servers/" + srv.ServerID.String() + "/actions", `{"action":"service.restart","params":{"service":"mysql"}}`, true, http.StatusBadRequest},
+		{"server not found", "/api/v1/servers/" + uuid.NewString() + "/actions", `{"action":"service.list"}`, true, http.StatusNotFound},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
+		if tc.with {
+			req = req.WithContext(auth.WithClaims(req.Context(), adminClaims))
+		}
+		rec := httptest.NewRecorder()
+		env.mux.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("%s status = %d, want %d; body=%s", tc.name, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+
+	// ListTasks with filters & invalid query params.
+	recList := httptest.NewRecorder()
+	env.mux.ServeHTTP(recList, httptest.NewRequest(http.MethodGet, "/api/v1/tasks?server_id=bad", nil))
+	if recList.Code != http.StatusBadRequest {
+		t.Fatalf("ListTasks bad server_id = %d, want 400", recList.Code)
+	}
+	recListOK := httptest.NewRecorder()
+	env.mux.ServeHTTP(recListOK, httptest.NewRequest(http.MethodGet, "/api/v1/tasks?server_id="+srv.ServerID.String()+"&status=queued&source=manual", nil))
+	if recListOK.Code != http.StatusOK {
+		t.Fatalf("ListTasks valid = %d, want 200", recListOK.Code)
+	}
+
+	// Approve/Reject/ReportTaskResult error cases.
+	for _, path := range []string{"/api/v1/tasks/bad/approve", "/api/v1/tasks/bad/reject"} {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req = req.WithContext(auth.WithClaims(req.Context(), adminClaims))
+		rec := httptest.NewRecorder()
+		env.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s bad id = %d, want 400", path, rec.Code)
+		}
+	}
+	rejectMissing := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+uuid.NewString()+"/reject", nil)
+	rejectMissing = rejectMissing.WithContext(auth.WithClaims(rejectMissing.Context(), adminClaims))
+	recReject := httptest.NewRecorder()
+	env.mux.ServeHTTP(recReject, rejectMissing)
+	if recReject.Code != http.StatusNotFound {
+		t.Fatalf("reject missing task = %d, want 404", recReject.Code)
+	}
+
+	// ReportTaskResult bad JSON & invalid status.
+	badRes := httptest.NewRequest(http.MethodPost, "/api/v1/agent/tasks/"+uuid.NewString()+"/result", bytes.NewBufferString("{"))
+	badRes.Header.Set("X-Agent-ID", srv.AgentID.String())
+	badRes.Header.Set("X-Agent-Secret", srv.AgentSecret)
+	recBadRes := httptest.NewRecorder()
+	env.mux.ServeHTTP(recBadRes, badRes)
+	if recBadRes.Code != http.StatusBadRequest {
+		t.Fatalf("ReportTaskResult bad json = %d, want 400", recBadRes.Code)
+	}
+
+	// MemoryStore GetTask & WithClock.
+	clkSvc := NewService(env.taskStore, env.srvSvc, env.rdb, nil, nil, nil, WithClock(func() time.Time { return time.Unix(1000, 0).UTC() }))
+	tk, err := clkSvc.CreateManualAction(context.Background(), CreateActionInput{ServerID: srv.ServerID, Action: ActionServiceList})
+	if err != nil {
+		t.Fatalf("CreateManualAction: %v", err)
+	}
+	if got, err := env.taskStore.GetTask(context.Background(), tk.ID); err != nil || got.ID != tk.ID {
+		t.Fatalf("MemoryStore.GetTask = %+v, err=%v", got, err)
+	}
+
+	// PGStore nil pool guards.
+	pg := NewPGStore(nil)
+	if _, err := pg.CreateTask(context.Background(), Task{}); err == nil {
+		t.Fatal("PGStore(nil).CreateTask expected error")
+	}
+	if _, err := pg.GetTask(context.Background(), uuid.New()); err == nil {
+		t.Fatal("PGStore(nil).GetTask expected error")
+	}
+	if _, err := pg.ListTasks(context.Background(), ListTasksFilter{}); err == nil {
+		t.Fatal("PGStore(nil).ListTasks expected error")
+	}
+	if _, err := pg.ApproveTask(context.Background(), uuid.New(), uuid.New()); err == nil {
+		t.Fatal("PGStore(nil).ApproveTask expected error")
+	}
+	if _, err := pg.RejectTask(context.Background(), uuid.New()); err == nil {
+		t.Fatal("PGStore(nil).RejectTask expected error")
+	}
+	if _, err := pg.DequeueQueuedTasks(context.Background(), uuid.New()); err == nil {
+		t.Fatal("PGStore(nil).DequeueQueuedTasks expected error")
+	}
+	if _, err := pg.CompleteTask(context.Background(), uuid.New(), uuid.New(), StatusSucceeded, nil); err == nil {
+		t.Fatal("PGStore(nil).CompleteTask expected error")
+	}
+
+	// ListTasks query validation & filters.
+	for _, q := range []string{"?limit=-1", "?offset=-1"} {
+		rec := httptest.NewRecorder()
+		env.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks"+q, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("GET /tasks%s = %d, want 400", q, rec.Code)
+		}
+	}
+	recFilter := httptest.NewRecorder()
+	env.mux.ServeHTTP(recFilter, httptest.NewRequest(http.MethodGet, "/api/v1/tasks?limit=10&offset=0", nil))
+	if recFilter.Code != http.StatusOK {
+		t.Fatalf("GET /tasks?limit=10&offset=0 = %d, want 200", recFilter.Code)
+	}
+
+	// Approve/Reject auth & state conflict paths.
+	prod := env.enrollServer(t, "prod-conflict", []string{"production"}, servers.Capabilities{AllowedServices: []string{"nginx"}})
+	opID := uuid.New()
+	pending, err := env.svc.CreateManualAction(context.Background(), CreateActionInput{
+		ServerID: prod.ServerID, Action: ActionServiceRestart, Params: map[string]any{"service": "nginx"}, RequestedBy: &opID,
+	})
+	if err != nil {
+		t.Fatalf("create pending task: %v", err)
+	}
+
+	// Unauthenticated approve/reject -> 401.
+	for _, path := range []string{"/api/v1/tasks/" + pending.ID.String() + "/approve", "/api/v1/tasks/" + pending.ID.String() + "/reject"} {
+		rec := httptest.NewRecorder()
+		env.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth %s = %d, want 401", path, rec.Code)
+		}
+	}
+
+	// Operator approve/reject -> 403.
+	opClaims := auth.Claims{Role: auth.RoleOperator}
+	opClaims.Subject = uuid.NewString()
+	for _, path := range []string{"/api/v1/tasks/" + pending.ID.String() + "/approve", "/api/v1/tasks/" + pending.ID.String() + "/reject"} {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req = req.WithContext(auth.WithClaims(req.Context(), opClaims))
+		rec := httptest.NewRecorder()
+		env.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("operator %s = %d, want 403", path, rec.Code)
+		}
+	}
+
+	// Reject once -> 200; reject again -> 409 conflict.
+	rejReq1 := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+pending.ID.String()+"/reject", nil)
+	rejReq1 = rejReq1.WithContext(auth.WithClaims(rejReq1.Context(), adminClaims))
+	rejRec1 := httptest.NewRecorder()
+	env.mux.ServeHTTP(rejRec1, rejReq1)
+	if rejRec1.Code != http.StatusOK {
+		t.Fatalf("first reject = %d, want 200", rejRec1.Code)
+	}
+	rejReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+pending.ID.String()+"/reject", nil)
+	rejReq2 = rejReq2.WithContext(auth.WithClaims(rejReq2.Context(), adminClaims))
+	rejRec2 := httptest.NewRecorder()
+	env.mux.ServeHTTP(rejRec2, rejReq2)
+	if rejRec2.Code != http.StatusConflict {
+		t.Fatalf("second reject = %d, want 409", rejRec2.Code)
+	}
+
+	// ReportTaskResult validation & missing task.
+	badStatusReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/tasks/"+pending.ID.String()+"/result", bytes.NewBufferString(`{"status":"weird"}`))
+	badStatusReq.Header.Set("X-Agent-ID", prod.AgentID.String())
+	badStatusReq.Header.Set("X-Agent-Secret", prod.AgentSecret)
+	badStatusRec := httptest.NewRecorder()
+	env.mux.ServeHTTP(badStatusRec, badStatusReq)
+	if badStatusRec.Code != http.StatusBadRequest {
+		t.Fatalf("bad result status = %d, want 400", badStatusRec.Code)
+	}
+
+	missingTaskReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/tasks/"+uuid.NewString()+"/result", bytes.NewBufferString(`{"status":"succeeded"}`))
+	missingTaskReq.Header.Set("X-Agent-ID", prod.AgentID.String())
+	missingTaskReq.Header.Set("X-Agent-Secret", prod.AgentSecret)
+	missingTaskRec := httptest.NewRecorder()
+	env.mux.ServeHTTP(missingTaskRec, missingTaskReq)
+	if missingTaskRec.Code != http.StatusNotFound {
+		t.Fatalf("missing task result = %d, want 404", missingTaskRec.Code)
+	}
+
+	// Trigger error paths & flat auto_remediate_action payload.
+	if err := env.svc.Trigger(context.Background(), prod.ServerID, alerts.AlertRule{AutoRemediateAction: nil}); err == nil {
+		t.Fatal("Trigger with empty auto_remediate_action expected error")
+	}
+	if err := env.svc.Trigger(context.Background(), prod.ServerID, alerts.AlertRule{AutoRemediateAction: json.RawMessage(`{`)}); err == nil {
+		t.Fatal("Trigger with invalid JSON expected error")
+	}
+	if err := env.svc.Trigger(context.Background(), prod.ServerID, alerts.AlertRule{
+		ID:                  uuid.New(),
+		Name:                "flat",
+		AutoRemediateAction: json.RawMessage(`{"action":"service.restart","service":"nginx"}`),
+	}); err != nil {
+		t.Fatalf("Trigger flat payload err = %v", err)
+	}
+
+	// Nil service guards.
+	nilSvc := NewService(nil, nil, nil, nil, nil, nil)
+	if _, err := nilSvc.VerifyAgent(context.Background(), "", ""); err == nil {
+		t.Fatal("nilSvc.VerifyAgent expected error")
+	}
+	if _, err := nilSvc.CreateManualAction(context.Background(), CreateActionInput{}); err == nil {
+		t.Fatal("nilSvc.CreateManualAction expected error")
+	}
+	if _, err := nilSvc.ListTasks(context.Background(), ListTasksFilter{}); err == nil {
+		t.Fatal("nilSvc.ListTasks expected error")
+	}
+	if _, err := nilSvc.ApproveTask(context.Background(), uuid.New(), adminClaims); err == nil {
+		t.Fatal("nilSvc.ApproveTask expected error")
+	}
+	if _, err := nilSvc.RejectTask(context.Background(), uuid.New(), adminClaims); err == nil {
+		t.Fatal("nilSvc.RejectTask expected error")
+	}
+	if _, err := nilSvc.DequeueForServer(context.Background(), uuid.New()); err == nil {
+		t.Fatal("nilSvc.DequeueForServer expected error")
+	}
+	if _, err := nilSvc.ReportTaskResult(context.Background(), uuid.New(), uuid.New(), StatusSucceeded, nil); err == nil {
+		t.Fatal("nilSvc.ReportTaskResult expected error")
+	}
+	if err := nilSvc.Trigger(context.Background(), uuid.New(), alerts.AlertRule{}); err == nil {
+		t.Fatal("nilSvc.Trigger expected error")
+	}
+
+	// Extra allowlist & tail branch coverage.
+	caps := &servers.Capabilities{AllowedServices: []string{"nginx"}, AllowedContainers: []string{"api"}}
+	if got := actionTargetKey(ActionServiceList, nil); got != ActionServiceList {
+		t.Fatalf("actionTargetKey(service.list) = %q", got)
+	}
+	if err := ValidateAction(ActionDockerLogs, map[string]any{"container": "api", "tail": int32(5)}, caps); err != nil {
+		t.Fatalf("int32 tail err = %v", err)
+	}
+	if err := ValidateAction(ActionDockerLogs, map[string]any{"container": "api", "tail": int64(5)}, caps); err != nil {
+		t.Fatalf("int64 tail err = %v", err)
+	}
+	if err := ValidateAction(ActionDockerLogs, map[string]any{"container": "api", "tail": "bad"}, caps); !errors.Is(err, ErrInvalidParams) {
+		t.Fatalf("string tail err = %v, want ErrInvalidParams", err)
+	}
+	if err := ValidateAction(ActionServiceRestart, map[string]any{"service": ""}, caps); !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("empty service err = %v, want ErrInvalidTarget", err)
+	}
+	if np := normalizeParams(ActionServiceRestart, map[string]any{"target": "nginx"}); np["service"] != "nginx" {
+		t.Fatalf("normalizeParams service target alias = %+v", np)
+	}
+	if np := normalizeParams(ActionDockerLogs, map[string]any{"target": "api"}); np["container"] != "api" || np["tail"] != DefaultDockerLogsTail {
+		t.Fatalf("normalizeParams docker.logs target alias = %+v", np)
+	}
+	if got := actionTargetKey(ActionDockerLogs, map[string]any{"container": "api"}); got != "docker.logs:api" {
+		t.Fatalf("actionTargetKey(docker.logs) = %q", got)
+	}
+
+	// Handler nil-svc & edge validation paths.
+	nilH := NewHandler(nil)
+	for _, tc := range []struct {
+		fn  http.HandlerFunc
+		req *http.Request
+	}{
+		{nilH.CreateAction, httptest.NewRequest(http.MethodPost, "/", nil)},
+		{nilH.ListTasks, httptest.NewRequest(http.MethodGet, "/", nil)},
+		{nilH.ApproveTask, httptest.NewRequest(http.MethodPost, "/", nil)},
+		{nilH.RejectTask, httptest.NewRequest(http.MethodPost, "/", nil)},
+		{nilH.ReportTaskResult, httptest.NewRequest(http.MethodPost, "/", nil)},
+	} {
+		rec := httptest.NewRecorder()
+		tc.fn(rec, tc.req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("nil handler expected 500, got %d", rec.Code)
+		}
+	}
+
+	// CreateAction missing claims -> 401, invalid subject -> 401.
+	unauthRec := httptest.NewRecorder()
+	env.handler.CreateAction(unauthRec, httptest.NewRequest(http.MethodPost, "/api/v1/servers/"+srv.ServerID.String()+"/actions", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("CreateAction unauth = %d, want 401", unauthRec.Code)
+	}
+	badSubReq := httptest.NewRequest(http.MethodPost, "/api/v1/servers/"+srv.ServerID.String()+"/actions", nil)
+	badSubReq = badSubReq.WithContext(auth.WithClaims(badSubReq.Context(), auth.Claims{Role: auth.RoleAdmin}))
+	badSubRec := httptest.NewRecorder()
+	env.handler.CreateAction(badSubRec, badSubReq)
+	if badSubRec.Code != http.StatusUnauthorized {
+		t.Fatalf("CreateAction invalid subject = %d, want 401", badSubRec.Code)
+	}
+
+	// ReportTaskResult bad task uuid -> 400.
+	badTaskReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/tasks/not-a-uuid/result", bytes.NewBufferString(`{"status":"succeeded"}`))
+	badTaskReq.SetPathValue("id", "not-a-uuid")
+	badTaskReq.Header.Set("X-Agent-ID", srv.AgentID.String())
+	badTaskReq.Header.Set("X-Agent-Secret", srv.AgentSecret)
+	badTaskRec := httptest.NewRecorder()
+	env.handler.ReportTaskResult(badTaskRec, badTaskReq)
+	if badTaskRec.Code != http.StatusBadRequest {
+		t.Fatalf("ReportTaskResult bad task uuid = %d, want 400", badTaskRec.Code)
+	}
+}
+
+func TestActionsPGStoreIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping Postgres integration test")
+	}
+
+	ctx := context.Background()
+	pool, err := platform.NewDB(ctx, dsn)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	defer pool.Close()
+
+	if err := platform.RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	var serverID, admin1, admin2 uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO servers (name, hostname, ip, os, tags, status)
+		VALUES ($1, 'pg-act.local', '10.40.0.1', 'linux', ARRAY['production'], 'online')
+		RETURNING id
+	`, "pg-act-"+uuid.NewString()[:8]).Scan(&serverID); err != nil {
+		t.Fatalf("insert test server: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO users (email, password_hash, role) VALUES ($1, 'h', 'admin') RETURNING id
+	`, "pg-adm1-"+uuid.NewString()+"@example.com").Scan(&admin1); err != nil {
+		t.Fatalf("insert admin1: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO users (email, password_hash, role) VALUES ($1, 'h', 'admin') RETURNING id
+	`, "pg-adm2-"+uuid.NewString()+"@example.com").Scan(&admin2); err != nil {
+		t.Fatalf("insert admin2: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM servers WHERE id = $1`, serverID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = ANY($1)`, []uuid.UUID{admin1, admin2})
+	})
+
+	pg := NewPGStore(pool)
+
+	// 1. Pending task -> self-approval blocked -> second admin approves -> dequeue -> complete.
+	t1, err := pg.CreateTask(ctx, Task{
+		ServerID:         serverID,
+		Action:           ActionServiceRestart,
+		Params:           map[string]any{"service": "nginx"},
+		Status:           StatusPendingApproval,
+		RequiresApproval: true,
+		RequestedBy:      &admin1,
+		Source:           SourceManual,
+		Attempt:          1,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask t1: %v", err)
+	}
+
+	got, err := pg.GetTask(ctx, t1.ID)
+	if err != nil || got.ID != t1.ID {
+		t.Fatalf("GetTask = %+v, err=%v", got, err)
+	}
+	if _, err := pg.ApproveTask(ctx, t1.ID, admin1); !errors.Is(err, ErrSelfApprovalForbidden) {
+		t.Fatalf("self ApproveTask err = %v, want ErrSelfApprovalForbidden", err)
+	}
+	approved, err := pg.ApproveTask(ctx, t1.ID, admin2)
+	if err != nil || approved.Status != StatusQueued {
+		t.Fatalf("ApproveTask = %+v, err=%v", approved, err)
+	}
+
+	dequeued, err := pg.DequeueQueuedTasks(ctx, serverID)
+	if err != nil || len(dequeued) != 1 || dequeued[0].Status != StatusDispatched {
+		t.Fatalf("DequeueQueuedTasks = %+v, err=%v", dequeued, err)
+	}
+
+	completed, err := pg.CompleteTask(ctx, t1.ID, serverID, StatusSucceeded, json.RawMessage(`{"ok":true}`))
+	if err != nil || completed.Status != StatusSucceeded {
+		t.Fatalf("CompleteTask = %+v, err=%v", completed, err)
+	}
+
+	// 2. Second pending task -> RejectTask + ListTasks filters.
+	t2, err := pg.CreateTask(ctx, Task{
+		ServerID:         serverID,
+		Action:           ActionDockerStop,
+		Params:           map[string]any{"container": "api"},
+		Status:           StatusPendingApproval,
+		RequiresApproval: true,
+		RequestedBy:      &admin1,
+		Source:           SourceManual,
+		Attempt:          1,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask t2: %v", err)
+	}
+	rejected, err := pg.RejectTask(ctx, t2.ID)
+	if err != nil || rejected.Status != StatusRejected {
+		t.Fatalf("RejectTask = %+v, err=%v", rejected, err)
+	}
+
+	listed, err := pg.ListTasks(ctx, ListTasksFilter{ServerID: &serverID, Source: SourceManual, Limit: 10})
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("ListTasks = %d, err=%v", len(listed), err)
 	}
 }

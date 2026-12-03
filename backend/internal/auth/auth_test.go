@@ -4,18 +4,28 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/serverpulse/backend/internal/audit"
 	"github.com/serverpulse/backend/internal/platform"
 )
+
+func NewTestRedis(t *testing.T, addr string) *redis.Client {
+	t.Helper()
+	return redis.NewClient(&redis.Options{Addr: addr})
+}
 
 type memUserStore struct {
 	mu      sync.RWMutex
@@ -288,5 +298,255 @@ func TestParseTokenRejectsEmptySecretAndForwardedHTTPSCookie(t *testing.T) {
 	}
 	if refreshCookie == nil || !refreshCookie.Secure {
 		t.Fatalf("expected Secure=true refresh cookie behind X-Forwarded-Proto: https, got %+v", refreshCookie)
+	}
+}
+
+func TestRefreshEndpointAndUserRevocation(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := NewTestRedis(t, mr.Addr())
+	defer func() { _ = rdb.Close() }()
+
+	userID := uuid.New()
+	u := User{
+		ID:           userID,
+		Email:        "op@example.com",
+		PasswordHash: mustHash(t, "PassWord123!"),
+		Role:         RoleOperator,
+		IsActive:     true,
+		CreatedAt:    time.Now().UTC(),
+	}
+	store := newMemUserStore(u)
+	auditSpy := &spyAuditLogger{}
+	cfg := platform.Config{JWTSecret: "0123456789abcdef0123456789abcdef", DemoMode: false}
+	svc := NewService(cfg, store, rdb, auditSpy)
+	h := NewHandler(svc)
+	mw := NewMiddleware(svc)
+
+	// Login to get initial access + refresh tokens.
+	pair, _, err := svc.Login(context.Background(), "op@example.com", "PassWord123!")
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+
+	// Missing cookie -> 401.
+	noCookieRec := httptest.NewRecorder()
+	h.Refresh(noCookieRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil))
+	if noCookieRec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing refresh cookie status = %d, want 401", noCookieRec.Code)
+	}
+
+	// Promote user role in store; refresh must issue access token with updated role and rotate refresh cookie.
+	store.mu.Lock()
+	updatedUser := store.byID[userID]
+	updatedUser.Role = RoleAdmin
+	store.byID[userID] = updatedUser
+	store.byEmail[updatedUser.Email] = updatedUser
+	store.mu.Unlock()
+
+	refreshReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	refreshReq.AddCookie(&http.Cookie{Name: RefreshCookieName, Value: pair.RefreshToken})
+	refreshRec := httptest.NewRecorder()
+	h.Refresh(refreshRec, refreshReq)
+	if refreshRec.Code != http.StatusOK {
+		t.Fatalf("active refresh status = %d, want 200; body=%s", refreshRec.Code, refreshRec.Body.String())
+	}
+	var resp tokenResponse
+	if err := json.Unmarshal(refreshRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode refresh response: %v", err)
+	}
+	if resp.User.Role != RoleAdmin {
+		t.Fatalf("refreshed user role = %q, want %q", resp.User.Role, RoleAdmin)
+	}
+	refreshedClaims, err := svc.ParseAccessToken(resp.AccessToken)
+	if err != nil || refreshedClaims.Role != RoleAdmin {
+		t.Fatalf("refreshed access token role = %q, err = %v", refreshedClaims.Role, err)
+	}
+
+	var rotatedCookie *http.Cookie
+	for _, c := range refreshRec.Result().Cookies() {
+		if c.Name == RefreshCookieName {
+			rotatedCookie = c
+			break
+		}
+	}
+	if rotatedCookie == nil || rotatedCookie.Value == pair.RefreshToken {
+		t.Fatalf("expected rotated refresh cookie, got %+v", rotatedCookie)
+	}
+
+	// Old refresh token was revoked during rotation -> 401.
+	reusedReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	reusedReq.AddCookie(&http.Cookie{Name: RefreshCookieName, Value: pair.RefreshToken})
+	reusedRec := httptest.NewRecorder()
+	h.Refresh(reusedRec, reusedReq)
+	if reusedRec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked refresh token status = %d, want 401", reusedRec.Code)
+	}
+
+	// Deactivate user -> rotated refresh token returns 401.
+	store.mu.Lock()
+	deactivated := store.byID[userID]
+	deactivated.IsActive = false
+	store.byID[userID] = deactivated
+	store.byEmail[deactivated.Email] = deactivated
+	store.mu.Unlock()
+
+	deactReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	deactReq.AddCookie(rotatedCookie)
+	deactRec := httptest.NewRecorder()
+	h.Refresh(deactRec, deactReq)
+	if deactRec.Code != http.StatusUnauthorized {
+		t.Fatalf("deactivated user refresh status = %d, want 401", deactRec.Code)
+	}
+
+	// Logout with Bearer access token invalidates prior access JWT via auth:user_invalid_before.
+	meHandler := mw.Authenticate(http.HandlerFunc(h.Me))
+	beforeLogoutReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	beforeLogoutReq.Header.Set("Authorization", "Bearer "+resp.AccessToken)
+	beforeLogoutRec := httptest.NewRecorder()
+	meHandler.ServeHTTP(beforeLogoutRec, beforeLogoutReq)
+	if beforeLogoutRec.Code != http.StatusOK {
+		t.Fatalf("/me before logout status = %d, want 200", beforeLogoutRec.Code)
+	}
+
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	logoutReq.Header.Set("Authorization", "Bearer "+resp.AccessToken)
+	logoutRec := httptest.NewRecorder()
+	h.Logout(logoutRec, logoutReq)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("/logout status = %d, want 200", logoutRec.Code)
+	}
+
+	afterLogoutReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	afterLogoutReq.Header.Set("Authorization", "Bearer "+resp.AccessToken)
+	afterLogoutRec := httptest.NewRecorder()
+	meHandler.ServeHTTP(afterLogoutRec, afterLogoutReq)
+	if afterLogoutRec.Code != http.StatusUnauthorized {
+		t.Fatalf("/me after logout status = %d, want 401", afterLogoutRec.Code)
+	}
+}
+
+func TestAuthHandlerAndStoreErrorPaths(t *testing.T) {
+	store := newMemUserStore(User{
+		ID:           uuid.New(),
+		Email:        "inactive@example.com",
+		PasswordHash: mustHash(t, "SecretPass123!"),
+		Role:         RoleViewer,
+		IsActive:     false,
+	})
+	svc := NewService(platform.Config{JWTSecret: "0123456789abcdef0123456789abcdef"}, store, nil, nil)
+	h := NewHandler(svc)
+	mw := NewMiddleware(svc)
+
+	// Bad JSON login -> 400.
+	badRec := httptest.NewRecorder()
+	h.Login(badRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString("{")))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("bad JSON login = %d, want 400", badRec.Code)
+	}
+
+	// Inactive user login -> 403.
+	inactBody, _ := json.Marshal(loginRequest{Email: "inactive@example.com", Password: "SecretPass123!"})
+	inactRec := httptest.NewRecorder()
+	h.Login(inactRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(inactBody)))
+	if inactRec.Code != http.StatusForbidden {
+		t.Fatalf("inactive user login = %d, want 403", inactRec.Code)
+	}
+
+	// Me without claims -> 401.
+	meRec := httptest.NewRecorder()
+	h.Me(meRec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil))
+	if meRec.Code != http.StatusUnauthorized {
+		t.Fatalf("Me without claims = %d, want 401", meRec.Code)
+	}
+
+	// Middleware RequireRole method wrapper without claims -> 401.
+	roleRec := httptest.NewRecorder()
+	mw.RequireRole(RoleAdmin)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(roleRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if roleRec.Code != http.StatusUnauthorized {
+		t.Fatalf("RequireRole without claims = %d, want 401", roleRec.Code)
+	}
+
+	// PGUserStore nil pool error paths.
+	pg := NewPGUserStore(nil)
+	if _, err := pg.GetByEmail(context.Background(), "a@b.c"); err == nil {
+		t.Fatal("PGUserStore(nil).GetByEmail expected error")
+	}
+	if _, err := pg.GetByID(context.Background(), uuid.New()); err == nil {
+		t.Fatal("PGUserStore(nil).GetByID expected error")
+	}
+
+	// Token type confusion, nil store, and demo user refresh paths.
+	demoSvc := NewService(platform.Config{JWTSecret: "0123456789abcdef0123456789abcdef", DemoMode: true}, nil, nil, nil)
+	demoPair, _, err := demoSvc.DemoLogin(context.Background())
+	if err != nil {
+		t.Fatalf("DemoLogin(nil user store): %v", err)
+	}
+	if _, err := demoSvc.ParseAccessToken(demoPair.RefreshToken); err == nil {
+		t.Fatal("expected ParseAccessToken to reject refresh token")
+	}
+	if _, _, err := demoSvc.Refresh(context.Background(), demoPair.RefreshToken); err != nil {
+		t.Fatalf("demo user Refresh failed: %v", err)
+	}
+	if _, _, err := svc.Login(context.Background(), "", ""); err == nil {
+		t.Fatal("empty credentials Login expected error")
+	}
+	if _, _, err := NewService(platform.Config{JWTSecret: "0123456789abcdef0123456789abcdef"}, nil, nil, nil).Login(context.Background(), "a@b.c", "pw"); err == nil {
+		t.Fatal("nil user store Login expected error")
+	}
+
+	// Wrong signing alg rejected.
+	noneTok := jwt.NewWithClaims(jwt.SigningMethodNone, Claims{Email: "a@b.c", Role: RoleAdmin, TokenType: TokenTypeAccess})
+	noneStr, _ := noneTok.SignedString(jwt.UnsafeAllowNoneSignatureType)
+	if _, err := svc.ParseAccessToken(noneStr); err == nil {
+		t.Fatal("expected alg=none token to be rejected")
+	}
+}
+
+func TestPGUserStoreIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping Postgres integration test")
+	}
+
+	ctx := context.Background()
+	pool, err := platform.NewDB(ctx, dsn)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	defer pool.Close()
+
+	if err := platform.RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	email := "auth-pg-" + uuid.NewString() + "@example.com"
+	var id uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO users (email, password_hash, role)
+		VALUES ($1, $2, 'operator')
+		RETURNING id
+	`, email, mustHash(t, "Secret123!")).Scan(&id); err != nil {
+		t.Fatalf("insert test user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id)
+	})
+
+	store := NewPGUserStore(pool)
+	byEmail, err := store.GetByEmail(ctx, email)
+	if err != nil || byEmail.ID != id || byEmail.Role != RoleOperator {
+		t.Fatalf("GetByEmail = %+v, err=%v", byEmail, err)
+	}
+	byID, err := store.GetByID(ctx, id)
+	if err != nil || byID.Email != email {
+		t.Fatalf("GetByID = %+v, err=%v", byID, err)
+	}
+	if _, err := store.GetByEmail(ctx, "missing-"+uuid.NewString()+"@example.com"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("GetByEmail missing err = %v, want ErrUserNotFound", err)
+	}
+	if _, err := store.GetByID(ctx, uuid.New()); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("GetByID missing err = %v, want ErrUserNotFound", err)
 	}
 }

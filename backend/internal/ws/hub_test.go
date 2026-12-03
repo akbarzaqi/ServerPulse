@@ -280,3 +280,56 @@ func TestWSHubDropsSlowClientWithoutBlocking(t *testing.T) {
 		t.Fatal("timed out waiting for fast client to receive sentinel event")
 	}
 }
+
+func TestWSHubOriginPatternsAndDirectPublish(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+
+	authSvc, accessToken := newTestAuthService(t, rdb)
+
+	hub := ws.NewHub(
+		nil, // direct local broadcast without Redis
+		ws.WithTokenVerifier(authSvc.ParseAccessToken),
+		ws.WithOriginPatterns([]string{"https://app.serverpulse.io"}),
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub.Start(nil rdb): %v", err)
+	}
+	defer func() {
+		_ = hub.Close()
+		_ = hub.Close() // idempotent
+	}()
+
+	srv := httptest.NewServer(http.HandlerFunc(hub.ServeWS))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "?token=" + accessToken
+
+	// Disallowed Origin header must be rejected (403).
+	_, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"https://evil.example.com"}},
+	})
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed origin, got resp=%+v err=%v", resp, err)
+	}
+
+	// Allowed Origin header must succeed and receive direct Publish event.
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"https://app.serverpulse.io"}},
+	})
+	if err != nil {
+		t.Fatalf("expected allowed origin to connect, got %v", err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+
+	if err := hub.Publish(ctx, ws.Event{Type: "server.status", ServerID: "srv-1", Payload: map[string]any{"status": "online"}}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	readCtx, readCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer readCancel()
+	if _, data, err := conn.Read(readCtx); err != nil || !strings.Contains(string(data), "server.status") {
+		t.Fatalf("expected server.status event, got data=%q err=%v", string(data), err)
+	}
+}

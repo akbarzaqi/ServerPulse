@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -72,9 +73,12 @@ func TestAuditLogImmutabilityTrigger(t *testing.T) {
 		sql := string(raw)
 		for _, want := range []string{
 			"CREATE OR REPLACE FUNCTION prevent_audit_log_modification()",
+			"CREATE OR REPLACE FUNCTION prevent_audit_log_mutation()",
 			"RAISE EXCEPTION 'audit_logs is immutable: % operations are not allowed', TG_OP;",
 			"CREATE TRIGGER trg_audit_logs_immutable",
 			"BEFORE UPDATE OR DELETE ON audit_logs",
+			"CREATE TRIGGER trg_audit_logs_no_truncate",
+			"BEFORE TRUNCATE ON audit_logs",
 		} {
 			if !strings.Contains(sql, want) {
 				t.Fatalf("001_init.sql missing immutability DDL fragment: %q", want)
@@ -126,6 +130,36 @@ func TestAuditLogImmutabilityTrigger(t *testing.T) {
 			t.Fatal("expected PostgreSQL immutability trigger error on DELETE, got nil")
 		} else if !strings.Contains(err.Error(), "immutable") {
 			t.Fatalf("expected immutability error message on DELETE, got: %v", err)
+		}
+
+		if _, err := pool.Exec(ctx, `TRUNCATE audit_logs`); err == nil {
+			t.Fatal("expected PostgreSQL immutability trigger error on TRUNCATE, got nil")
+		} else if !strings.Contains(err.Error(), "immutable") {
+			t.Fatalf("expected immutability error message on TRUNCATE, got: %v", err)
+		}
+
+		from := time.Now().UTC().Add(-time.Minute)
+		to := time.Now().UTC().Add(time.Minute)
+		items, err := store.List(ctx, ListFilter{
+			Action: "test.immutability",
+			Actor:  "system",
+			From:   &from,
+			To:     &to,
+			Limit:  10,
+			Offset: 0,
+		})
+		if err != nil {
+			t.Fatalf("store.List: %v", err)
+		}
+		found := false
+		for _, item := range items {
+			if item.ID == id && item.TargetID == targetID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("store.List did not return inserted audit row id=%d", id)
 		}
 	})
 }
@@ -186,4 +220,39 @@ func TestAuditHandlerListAndReadOnly(t *testing.T) {
 			t.Errorf("%s /audit-logs status = %d, want %d", method, mRec.Code, http.StatusMethodNotAllowed)
 		}
 	}
+
+	// Query parameter validation errors & repo error -> 500.
+	for _, query := range []string{
+		"?from=not-a-time",
+		"?to=not-a-time",
+		"?limit=0",
+		"?offset=-1",
+	} {
+		rec := httptest.NewRecorder()
+		h.List(rec, httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs"+query, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("GET /audit-logs%s status = %d, want 400", query, rec.Code)
+		}
+	}
+	errRepo := failingAuditRepo{}
+	errH := NewHandler(errRepo)
+	errRec := httptest.NewRecorder()
+	errH.List(errRec, httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs?limit=10&offset=0", nil))
+	if errRec.Code != http.StatusInternalServerError {
+		t.Fatalf("repo error status = %d, want 500", errRec.Code)
+	}
+
+	// Store nil pool & validation error paths.
+	pg := NewStore(nil)
+	if err := pg.Record(context.Background(), Entry{}); err == nil {
+		t.Fatal("Store(nil).Record expected error")
+	}
+	if _, err := pg.List(context.Background(), ListFilter{}); err == nil {
+		t.Fatal("Store(nil).List expected error")
+	}
 }
+
+type failingAuditRepo struct{}
+
+func (failingAuditRepo) Record(context.Context, Entry) error        { return errors.New("boom") }
+func (failingAuditRepo) List(context.Context, ListFilter) ([]Entry, error) { return nil, errors.New("boom") }

@@ -168,7 +168,7 @@ func TestRouterWiringAndEndpoints(t *testing.T) {
 	authHandler := auth.NewHandler(authSvc)
 	authMW := auth.NewMiddleware(authSvc)
 
-	usersSvc := users.NewService(userStore, auditRepo)
+	usersSvc := users.NewService(userStore, auditRepo, users.WithTokenInvalidator(authSvc))
 	usersHandler := users.NewHandler(usersSvc)
 
 	serversStore := servers.NewMemoryStore()
@@ -194,6 +194,7 @@ func TestRouterWiringAndEndpoints(t *testing.T) {
 	metricsHandler := metrics.NewHandler(metricsStore, serversSvc, hub,
 		metrics.WithTaskDequeuer(actionsSvc),
 		metrics.WithOnMetricHook(alertsEval.EvaluateSample),
+		metrics.WithOnRecoveryHook(alertsEval.ResolveOfflineAlert),
 	)
 
 	router := NewRouter(RouterDeps{
@@ -419,9 +420,13 @@ func TestRouterWiringAndEndpoints(t *testing.T) {
 	// 12. Test resolveAllowedOrigins and resolveIngestRateLimit + unconditional Vary: Origin.
 	t.Setenv("NEXT_PUBLIC_APP_URL", "https://app.serverpulse.io/")
 	t.Setenv("CORS_ALLOWED_ORIGINS", "https://extra1.example.com, https://extra2.example.com/")
-	origins := resolveAllowedOrigins()
+	origins := resolveAllowedOrigins(true)
 	if len(origins) < 5 {
-		t.Errorf("expected >= 5 allowed origins, got %v", origins)
+		t.Errorf("expected >= 5 allowed origins in demo mode, got %v", origins)
+	}
+	prodOrigins := resolveAllowedOrigins(false)
+	if len(prodOrigins) != 3 {
+		t.Errorf("expected 3 allowed origins when demoMode=false, got %v", prodOrigins)
 	}
 	if got := resolveIngestRateLimit(); got != 6000 {
 		t.Errorf("default resolveIngestRateLimit() = %d, want 6000", got)
@@ -435,6 +440,154 @@ func TestRouterWiringAndEndpoints(t *testing.T) {
 	if got := rec.Header().Get("Vary"); got != "Origin" {
 		t.Errorf("Vary header without Origin = %q, want Origin", got)
 	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
+	if got := rec.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+		t.Errorf("Referrer-Policy = %q, want strict-origin-when-cross-origin", got)
+	}
+
+	// 13. Offline -> online reconnect resolves firing offline alert & publishes WS server.status=online.
+	pubsub := rdb.Subscribe(context.Background(), ws.BroadcastChannel)
+	defer func() { _ = pubsub.Close() }()
+	_, _ = pubsub.Receive(context.Background())
+
+	serversStore.SetLastSeenForTest(regRes.ServerID, time.Now().UTC().Add(-2*time.Minute))
+	marked, err := serversStore.MarkOfflineServers(context.Background(), time.Now().UTC().Add(-30*time.Second))
+	if err != nil || len(marked) != 1 {
+		t.Fatalf("MarkOfflineServers = %d, err=%v", len(marked), err)
+	}
+
+	reconnectBody, _ := json.Marshal(map[string]any{
+		"samples": []map[string]any{{"cpu": 25.0, "ram": 40.0, "disk": 86.1}},
+	})
+	reconnectReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/metrics", bytes.NewReader(reconnectBody))
+	reconnectReq.Header.Set("Content-Type", "application/json")
+	reconnectReq.Header.Set("X-Agent-ID", regRes.AgentID.String())
+	reconnectReq.Header.Set("X-Agent-Secret", regRes.AgentSecret)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, reconnectReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reconnect ingest status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	resolvedOffline, err := alertsStore.ListAlerts(context.Background(), alerts.ListAlertsFilter{
+		Kind:   alerts.KindOffline,
+		Status: alerts.StatusResolved,
+	})
+	if err != nil || len(resolvedOffline) != 1 {
+		t.Fatalf("expected 1 resolved offline alert after reconnect, got %d (err=%v)", len(resolvedOffline), err)
+	}
+
+	// 14. Refresh token flow & PATCH /api/v1/users/{id} invalidates prior access JWT.
+	loginBody, _ := json.Marshal(map[string]string{"email": "op@test.local", "password": "adminpass123"})
+	loginRec := httptest.NewRecorder()
+	router.ServeHTTP(loginRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody)))
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("operator login status = %d", loginRec.Code)
+	}
+	var loginResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
+	var opRefreshCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == auth.RefreshCookieName {
+			opRefreshCookie = c
+			break
+		}
+	}
+	if opRefreshCookie == nil {
+		t.Fatal("expected sp_refresh_token cookie on login")
+	}
+
+	refreshReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	refreshReq.AddCookie(opRefreshCookie)
+	refreshRec := httptest.NewRecorder()
+	router.ServeHTTP(refreshRec, refreshReq)
+	if refreshRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/auth/refresh status = %d, body=%s", refreshRec.Code, refreshRec.Body.String())
+	}
+	var refreshed struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(refreshRec.Body.Bytes(), &refreshed)
+
+	// Admin demotes operator -> viewer, which must immediately invalidate prior access JWTs.
+	demoteRec := doJSON(t, router, http.MethodPatch, "/api/v1/users/"+opUser.ID.String(), adminToken, map[string]any{
+		"role": "viewer",
+	})
+	if demoteRec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/users/{id} status = %d, body=%s", demoteRec.Code, demoteRec.Body.String())
+	}
+
+	meAfterDemote := doJSON(t, router, http.MethodGet, "/api/v1/auth/me", refreshed.AccessToken, nil)
+	if meAfterDemote.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/auth/me with pre-demotion JWT status = %d, want 401", meAfterDemote.Code)
+	}
+
+	// 15. wsOriginPatterns and diskPredictionHandler edge cases.
+	patterns := wsOriginPatterns([]string{"https://app.serverpulse.io/dashboard", "localhost:3000"})
+	if len(patterns) != 2 || patterns[0] != "https://app.serverpulse.io" || patterns[1] != "localhost:3000" {
+		t.Fatalf("unexpected wsOriginPatterns: %v", patterns)
+	}
+	nilPred := diskPredictionHandler(nil)
+	nilRec := httptest.NewRecorder()
+	nilPred(nilRec, httptest.NewRequest(http.MethodGet, "/api/v1/servers/x/prediction", nil))
+	if nilRec.Code != http.StatusInternalServerError {
+		t.Fatalf("nil prediction store status = %d, want 500", nilRec.Code)
+	}
+	badIDPred := diskPredictionHandler(metricsStore)
+	badIDRec := httptest.NewRecorder()
+	badIDReq := httptest.NewRequest(http.MethodGet, "/api/v1/servers/bad/prediction", nil)
+	badIDReq.SetPathValue("id", "bad")
+	badIDPred(badIDRec, badIDReq)
+	if badIDRec.Code != http.StatusBadRequest {
+		t.Fatalf("bad id prediction status = %d, want 400", badIDRec.Code)
+	}
+	emptyID := uuid.New()
+	insuffReq := httptest.NewRequest(http.MethodGet, "/api/v1/servers/"+emptyID.String()+"/prediction", nil)
+	insuffReq.SetPathValue("id", emptyID.String())
+	insuffRec := httptest.NewRecorder()
+	badIDPred(insuffRec, insuffReq)
+	if insuffRec.Code != http.StatusOK {
+		t.Fatalf("insufficient_data prediction status = %d, want 200", insuffRec.Code)
+	}
+
+	// 16. run() fails fast when DEMO_MODE=false and JWT_SECRET is missing.
+	t.Setenv("DEMO_MODE", "false")
+	t.Setenv("JWT_SECRET", "")
+	if err := run(); err == nil {
+		t.Fatal("run() expected error when DEMO_MODE=false and JWT_SECRET is empty")
+	}
+
+	// 17. resolveIngestRateLimit invalid fallback, diskPredictionHandler ok/warning/error, makeOfflineCallback nil store.
+	t.Setenv("INGEST_RATE_LIMIT_PER_MIN", "not-a-number")
+	if got := resolveIngestRateLimit(); got != 6000 {
+		t.Errorf("invalid INGEST_RATE_LIMIT_PER_MIN fallback = %d, want 6000", got)
+	}
+	warnSrv := uuid.New()
+	var warnPts []metrics.MetricSample
+	for h := 24; h >= 0; h-- {
+		warnPts = append(warnPts, metrics.MetricSample{Time: now.Add(-time.Duration(h) * time.Hour), Disk: 70.0 + float64(24-h)*(5.0/24.0)})
+	}
+	_ = metricsStore.InsertBatch(context.Background(), warnSrv, warnPts)
+	warnReq := httptest.NewRequest(http.MethodGet, "/api/v1/servers/"+warnSrv.String()+"/prediction", nil)
+	warnReq.SetPathValue("id", warnSrv.String())
+	warnRec := httptest.NewRecorder()
+	badIDPred(warnRec, warnReq)
+	if warnRec.Code != http.StatusOK {
+		t.Fatalf("warning prediction status = %d, want 200", warnRec.Code)
+	}
+	var warnPred DiskPredictionResponse
+	_ = json.Unmarshal(warnRec.Body.Bytes(), &warnPred)
+	if warnPred.Status != "warning" {
+		t.Errorf("expected warning status, got %+v", warnPred)
+	}
+	makeOfflineCallback(context.Background(), nil, nil, nil)(servers.Server{ID: uuid.New(), Name: "n", IP: "1.1.1.1"})
 }
 
 func mustLogin(t *testing.T, router http.Handler, email, password string) string {

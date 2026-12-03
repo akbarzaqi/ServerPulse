@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/serverpulse/backend/internal/metrics"
+	"github.com/serverpulse/backend/internal/platform"
 	"github.com/serverpulse/backend/internal/servers"
 	"github.com/serverpulse/backend/internal/ws"
 )
@@ -353,5 +356,206 @@ func TestMetricsIngestValidation(t *testing.T) {
 	oversized := bytes.Repeat([]byte(" "), (1<<20)+1024)
 	if rec := send(oversized); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body: expected 413, got %d", rec.Code)
+	}
+
+	// Bad JSON -> 400.
+	if rec := send([]byte("{")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad JSON: expected 400, got %d", rec.Code)
+	}
+
+	// Missing/invalid agent auth -> 401.
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/metrics", bytes.NewBufferString(`{"samples":[{"cpu":1}]}`))
+	unauthReq.Header.Set("X-Agent-ID", enrolled.AgentID.String())
+	unauthReq.Header.Set("X-Agent-Secret", "wrong-secret")
+	unauthRec := httptest.NewRecorder()
+	handler.Ingest(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: expected 401, got %d", unauthRec.Code)
+	}
+
+	// PGStore nil pool guards.
+	pg := metrics.NewPGStore(nil)
+	if err := pg.InsertBatch(context.Background(), enrolled.ServerID, []metrics.MetricSample{{CPU: 1}}); err == nil {
+		t.Fatal("PGStore(nil).InsertBatch expected error")
+	}
+	if _, err := pg.QueryRaw(context.Background(), enrolled.ServerID, time.Now()); err == nil {
+		t.Fatal("PGStore(nil).QueryRaw expected error")
+	}
+	if _, err := pg.QueryAggregated(context.Background(), enrolled.ServerID, time.Now()); err == nil {
+		t.Fatal("PGStore(nil).QueryAggregated expected error")
+	}
+}
+
+func TestIngestOfflineToOnlineRecoveryAndBatchHook(t *testing.T) {
+	srvStore := servers.NewMemoryStore()
+	srvSvc := servers.NewService(srvStore, nil)
+	enrolled := enrollTestAgent(t, srvSvc)
+
+	// Transition server offline via MarkOfflineServers.
+	srvStore.SetLastSeenForTest(enrolled.ServerID, time.Now().UTC().Add(-2*time.Minute))
+	marked, err := srvStore.MarkOfflineServers(context.Background(), time.Now().UTC().Add(-30*time.Second))
+	if err != nil || len(marked) != 1 {
+		t.Fatalf("expected 1 server marked offline, got %d (err=%v)", len(marked), err)
+	}
+
+	metricStore := metrics.NewMemoryStore()
+	pub := &spyPublisher{}
+
+	var (
+		batchCalled    int
+		recoveryCalled int
+		recoveredSrvID uuid.UUID
+	)
+	handler := metrics.NewHandler(
+		metricStore,
+		srvSvc,
+		pub,
+		metrics.WithOnBatchHook(func(serverID uuid.UUID, samples []metrics.MetricSample) {
+			if serverID == enrolled.ServerID && len(samples) == 1 {
+				batchCalled++
+			}
+		}),
+		metrics.WithOnRecoveryHook(func(_ context.Context, serverID uuid.UUID, _ time.Time) {
+			recoveryCalled++
+			recoveredSrvID = serverID
+		}),
+	)
+
+	payload, _ := json.Marshal(metrics.IngestRequest{
+		Samples: []metrics.MetricSample{{CPU: 30.0, RAM: 40.0, Disk: 50.0}},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agent/metrics", bytes.NewReader(payload))
+	req.Header.Set("X-Agent-ID", enrolled.AgentID.String())
+	req.Header.Set("X-Agent-Secret", enrolled.AgentSecret)
+	rec := httptest.NewRecorder()
+	handler.Ingest(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Ingest status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	if batchCalled != 1 {
+		t.Fatalf("batchCalled = %d, want 1", batchCalled)
+	}
+	if recoveryCalled != 1 || recoveredSrvID != enrolled.ServerID {
+		t.Fatalf("recoveryCalled = %d server=%s, want 1 / %s", recoveryCalled, recoveredSrvID, enrolled.ServerID)
+	}
+
+	var sawStatusOnline, sawMetricUpdate bool
+	for _, ev := range pub.Events() {
+		if ev.Type == "server.status" && ev.ServerID == enrolled.ServerID.String() {
+			if m, ok := ev.Payload.(map[string]any); ok && m["status"] == servers.StatusOnline {
+				sawStatusOnline = true
+			}
+		}
+		if ev.Type == "metric.update" && ev.ServerID == enrolled.ServerID.String() {
+			sawMetricUpdate = true
+		}
+	}
+	if !sawStatusOnline {
+		t.Fatalf("expected ws server.status=online event, got %+v", pub.Events())
+	}
+	if !sawMetricUpdate {
+		t.Fatalf("expected ws metric.update event, got %+v", pub.Events())
+	}
+
+	// Second ingest while already online must NOT trigger recovery again.
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/agent/metrics", bytes.NewReader(payload))
+	req2.Header.Set("X-Agent-ID", enrolled.AgentID.String())
+	req2.Header.Set("X-Agent-Secret", enrolled.AgentSecret)
+	rec2 := httptest.NewRecorder()
+	handler.Ingest(rec2, req2)
+	if rec2.Code != http.StatusOK || recoveryCalled != 1 {
+		t.Fatalf("second ingest should not re-trigger recovery: code=%d recoveryCalled=%d", rec2.Code, recoveryCalled)
+	}
+
+	// Handler nil-config and store error paths + WithClock.
+	nilH := metrics.NewHandler(nil, nil, nil, metrics.WithClock(func() time.Time { return time.Unix(100, 0).UTC() }))
+	nilIngestRec := httptest.NewRecorder()
+	nilH.Ingest(nilIngestRec, httptest.NewRequest(http.MethodPost, "/api/v1/agent/metrics", nil))
+	if nilIngestRec.Code != http.StatusInternalServerError {
+		t.Fatalf("nil handler Ingest = %d, want 500", nilIngestRec.Code)
+	}
+	nilQueryRec := httptest.NewRecorder()
+	nilH.Query(nilQueryRec, httptest.NewRequest(http.MethodGet, "/api/v1/servers/"+enrolled.ServerID.String()+"/metrics", nil))
+	if nilQueryRec.Code != http.StatusInternalServerError {
+		t.Fatalf("nil handler Query = %d, want 500", nilQueryRec.Code)
+	}
+
+	errH := metrics.NewHandler(failingMetricsStore{}, srvSvc, nil)
+	errIngestReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/metrics", bytes.NewReader(payload))
+	errIngestReq.Header.Set("X-Agent-ID", enrolled.AgentID.String())
+	errIngestReq.Header.Set("X-Agent-Secret", enrolled.AgentSecret)
+	errIngestRec := httptest.NewRecorder()
+	errH.Ingest(errIngestRec, errIngestReq)
+	if errIngestRec.Code != http.StatusInternalServerError {
+		t.Fatalf("failingMetricsStore Ingest = %d, want 500", errIngestRec.Code)
+	}
+	errQueryReq := httptest.NewRequest(http.MethodGet, "/api/v1/servers/"+enrolled.ServerID.String()+"/metrics?range=1h", nil)
+	errQueryReq.SetPathValue("id", enrolled.ServerID.String())
+	errQueryRec := httptest.NewRecorder()
+	errH.Query(errQueryRec, errQueryReq)
+	if errQueryRec.Code != http.StatusInternalServerError {
+		t.Fatalf("failingMetricsStore Query = %d, want 500", errQueryRec.Code)
+	}
+}
+
+type failingMetricsStore struct{}
+
+func (failingMetricsStore) InsertBatch(context.Context, uuid.UUID, []metrics.MetricSample) error {
+	return errors.New("db err")
+}
+func (failingMetricsStore) QueryRaw(context.Context, uuid.UUID, time.Time) ([]metrics.MetricPoint, error) {
+	return nil, errors.New("db err")
+}
+func (failingMetricsStore) QueryAggregated(context.Context, uuid.UUID, time.Time) ([]metrics.MetricPoint, error) {
+	return nil, errors.New("db err")
+}
+
+func TestMetricsPGStoreIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping TimescaleDB integration test")
+	}
+
+	ctx := context.Background()
+	pool, err := platform.NewDB(ctx, dsn)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	defer pool.Close()
+
+	if err := platform.RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	serverID := uuid.New()
+	now := time.Now().UTC().Truncate(time.Minute)
+	samples := []metrics.MetricSample{
+		{Time: now.Add(-5 * time.Minute), CPU: 20, RAM: 40, Disk: 50, NetIn: 100, NetOut: 50, Load1m: 0.5, UptimeSec: 100},
+		{Time: now.Add(-4 * time.Minute), CPU: 30, RAM: 45, Disk: 51, NetIn: 200, NetOut: 80, Load1m: 0.8, UptimeSec: 160},
+	}
+
+	pg := metrics.NewPGStore(pool)
+	if err := pg.InsertBatch(ctx, serverID, nil); err != nil {
+		t.Fatalf("InsertBatch empty: %v", err)
+	}
+	if err := pg.InsertBatch(ctx, serverID, samples); err != nil {
+		t.Fatalf("InsertBatch: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM metrics WHERE server_id = $1`, serverID)
+	})
+
+	rawPts, err := pg.QueryRaw(ctx, serverID, now.Add(-10*time.Minute))
+	if err != nil || len(rawPts) != 2 {
+		t.Fatalf("QueryRaw = %d pts, err=%v", len(rawPts), err)
+	}
+
+	if _, err := pool.Exec(ctx, `CALL refresh_continuous_aggregate('metrics_1m', NULL, NULL)`); err != nil {
+		t.Fatalf("refresh_continuous_aggregate: %v", err)
+	}
+	aggPts, err := pg.QueryAggregated(ctx, serverID, now.Add(-10*time.Minute))
+	if err != nil || len(aggPts) < 1 {
+		t.Fatalf("QueryAggregated = %d pts, err=%v", len(aggPts), err)
 	}
 }

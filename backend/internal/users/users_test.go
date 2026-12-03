@@ -4,16 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/serverpulse/backend/internal/audit"
 	"github.com/serverpulse/backend/internal/auth"
+	"github.com/serverpulse/backend/internal/platform"
 )
 
 type memStore struct {
@@ -285,4 +291,248 @@ func (r *raceMemStore) Count(_ context.Context) (int64, error) {
 
 func (r *raceMemStore) Create(_ context.Context, _, _, _ string) (User, error) {
 	return User{}, ErrEmailExists
+}
+
+type usersAuthAdapter struct {
+	s *memStore
+}
+
+func (a usersAuthAdapter) GetByEmail(ctx context.Context, email string) (auth.User, error) {
+	u, err := a.s.GetByEmail(ctx, email)
+	if err != nil {
+		return auth.User{}, auth.ErrUserNotFound
+	}
+	return auth.User{ID: u.ID, Email: u.Email, PasswordHash: u.PasswordHash, Role: u.Role, IsActive: u.IsActive, CreatedAt: u.CreatedAt}, nil
+}
+
+func (a usersAuthAdapter) GetByID(ctx context.Context, id uuid.UUID) (auth.User, error) {
+	u, err := a.s.GetByID(ctx, id)
+	if err != nil {
+		return auth.User{}, auth.ErrUserNotFound
+	}
+	return auth.User{ID: u.ID, Email: u.Email, PasswordHash: u.PasswordHash, Role: u.Role, IsActive: u.IsActive, CreatedAt: u.CreatedAt}, nil
+}
+
+func TestUsersUpdateInvalidatesPriorAccessJWTsAndValidationErrors(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+
+	store := newMemStore()
+	hash, err := bcrypt.GenerateFromPassword([]byte("OperatorPass123!"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	u, err := store.Create(context.Background(), "op@example.com", string(hash), auth.RoleOperator)
+	if err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
+
+	authSvc := auth.NewService(platform.Config{JWTSecret: "0123456789abcdef0123456789abcdef"}, usersAuthAdapter{store}, rdb, nil)
+	authMW := auth.NewMiddleware(authSvc)
+	svc := NewService(store, nil, WithTokenInvalidator(authSvc))
+	h := NewHandler(svc)
+
+	pair, _, err := authSvc.Login(context.Background(), "op@example.com", "OperatorPass123!")
+	if err != nil {
+		t.Fatalf("authSvc.Login: %v", err)
+	}
+
+	protected := authMW.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Token valid before role demotion.
+	req1 := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req1.Header.Set("Authorization", "Bearer "+pair.AccessToken)
+	rec1 := httptest.NewRecorder()
+	protected.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("before Update status = %d, want 200", rec1.Code)
+	}
+
+	// Demote role from operator -> viewer via Service.Update.
+	demotedRole := auth.RoleViewer
+	if _, err := svc.Update(context.Background(), nil, u.ID, UpdateInput{Role: &demotedRole}); err != nil {
+		t.Fatalf("svc.Update: %v", err)
+	}
+
+	// Prior access JWT must now be rejected with 401.
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req2.Header.Set("Authorization", "Bearer "+pair.AccessToken)
+	rec2 := httptest.NewRecorder()
+	protected.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("after Update status = %d, want 401", rec2.Code)
+	}
+
+	// RegisterRoutes & handler error paths.
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux, authMW)
+
+	adminPair, _, err := authSvc.Login(context.Background(), "op@example.com", "OperatorPass123!")
+	if err != nil {
+		t.Fatalf("re-login: %v", err)
+	}
+	if adminPair.AccessToken == "" {
+		t.Fatal("expected non-empty token on re-login after role change")
+	}
+
+	// Direct handler error paths.
+	for _, tc := range []struct {
+		name string
+		fn   http.HandlerFunc
+		req  *http.Request
+		want int
+	}{
+		{"Create bad JSON", h.Create, httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString("{")), http.StatusBadRequest},
+		{"Create invalid email", h.Create, httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"email":"bad","password":"Password123!","role":"viewer"}`)), http.StatusBadRequest},
+		{"Create short password", h.Create, httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"email":"a@b.c","password":"123","role":"viewer"}`)), http.StatusBadRequest},
+		{"Create invalid role", h.Create, httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"email":"a@b.c","password":"Password123!","role":"super"}`)), http.StatusBadRequest},
+		{"Create duplicate email", h.Create, httptest.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBufferString(`{"email":"op@example.com","password":"Password123!","role":"viewer"}`)), http.StatusConflict},
+		{"Update bad UUID", h.Update, httptest.NewRequest(http.MethodPatch, "/api/v1/users/not-a-uuid", bytes.NewBufferString(`{"role":"admin"}`)), http.StatusBadRequest},
+		{"Update bad JSON", h.Update, httptest.NewRequest(http.MethodPatch, "/api/v1/users/"+u.ID.String(), bytes.NewBufferString("{")), http.StatusBadRequest},
+		{"Update empty fields", h.Update, httptest.NewRequest(http.MethodPatch, "/api/v1/users/"+u.ID.String(), bytes.NewBufferString(`{}`)), http.StatusBadRequest},
+		{"Update invalid role", h.Update, httptest.NewRequest(http.MethodPatch, "/api/v1/users/"+u.ID.String(), bytes.NewBufferString(`{"role":"root"}`)), http.StatusBadRequest},
+		{"Update not found", h.Update, httptest.NewRequest(http.MethodPatch, "/api/v1/users/"+uuid.NewString(), bytes.NewBufferString(`{"role":"admin"}`)), http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			tc.fn(rec, tc.req)
+			if rec.Code != tc.want {
+				t.Fatalf("%s status = %d, want %d; body=%s", tc.name, rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+
+	// BootstrapAdmin invalid input on empty store.
+	if err := NewService(newMemStore(), nil).BootstrapAdmin(context.Background(), "bad-email", "short"); err == nil {
+		t.Fatal("BootstrapAdmin expected invalid input error")
+	}
+
+	// PGStore nil pool guards.
+	pg := NewPGStore(nil)
+	if _, err := pg.Count(context.Background()); err == nil {
+		t.Fatal("PGStore(nil).Count expected error")
+	}
+	if _, err := pg.List(context.Background()); err == nil {
+		t.Fatal("PGStore(nil).List expected error")
+	}
+	if _, err := pg.GetByID(context.Background(), uuid.New()); err == nil {
+		t.Fatal("PGStore(nil).GetByID expected error")
+	}
+	if _, err := pg.GetByEmail(context.Background(), "a@b.c"); err == nil {
+		t.Fatal("PGStore(nil).GetByEmail expected error")
+	}
+	if _, err := pg.Create(context.Background(), "a@b.c", "h", "viewer"); err == nil {
+		t.Fatal("PGStore(nil).Create expected error")
+	}
+	if _, err := pg.Update(context.Background(), uuid.New(), nil, nil); err == nil {
+		t.Fatal("PGStore(nil).Update expected error")
+	}
+
+	// RegisterRoutes & List error path.
+	errH := NewHandler(NewService(failingUsersStore{}, nil))
+	errRec := httptest.NewRecorder()
+	errH.List(errRec, httptest.NewRequest(http.MethodGet, "/api/v1/users", nil))
+	if errRec.Code != http.StatusInternalServerError {
+		t.Fatalf("failingUsersStore List = %d, want 500", errRec.Code)
+	}
+
+	// RegisterRoutes GET /api/v1/users with valid admin JWT.
+	adminRole := auth.RoleAdmin
+	_, _ = svc.Update(context.Background(), nil, u.ID, UpdateInput{Role: &adminRole})
+	adminLoginPair, _, err := authSvc.Login(context.Background(), "op@example.com", "OperatorPass123!")
+	if err != nil {
+		t.Fatalf("admin login: %v", err)
+	}
+	muxReq := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
+	muxReq.Header.Set("Authorization", "Bearer "+adminLoginPair.AccessToken)
+	muxRec := httptest.NewRecorder()
+	mux.ServeHTTP(muxRec, muxReq)
+	if muxRec.Code != http.StatusOK {
+		t.Fatalf("RegisterRoutes GET /api/v1/users = %d, want 200", muxRec.Code)
+	}
+}
+
+type failingUsersStore struct{}
+
+func (failingUsersStore) Count(context.Context) (int64, error) { return 0, errors.New("db err") }
+func (failingUsersStore) List(context.Context) ([]User, error) { return nil, errors.New("db err") }
+func (failingUsersStore) GetByID(context.Context, uuid.UUID) (User, error) {
+	return User{}, errors.New("db err")
+}
+func (failingUsersStore) GetByEmail(context.Context, string) (User, error) {
+	return User{}, errors.New("db err")
+}
+func (failingUsersStore) Create(context.Context, string, string, string) (User, error) {
+	return User{}, errors.New("db err")
+}
+func (failingUsersStore) Update(context.Context, uuid.UUID, *string, *bool) (User, error) {
+	return User{}, errors.New("db err")
+}
+
+func TestUsersPGStoreIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping Postgres integration test")
+	}
+
+	ctx := context.Background()
+	pool, err := platform.NewDB(ctx, dsn)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	defer pool.Close()
+
+	if err := platform.RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	pg := NewPGStore(pool)
+	email := "pgtest-" + uuid.NewString() + "@example.com"
+	created, err := pg.Create(ctx, email, "hash123", auth.RoleViewer)
+	if err != nil {
+		t.Fatalf("pg.Create: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, created.ID)
+	})
+
+	if _, err := pg.Create(ctx, email, "hash123", auth.RoleViewer); !errors.Is(err, ErrEmailExists) {
+		t.Fatalf("duplicate Create err = %v, want ErrEmailExists", err)
+	}
+
+	cnt, err := pg.Count(ctx)
+	if err != nil || cnt < 1 {
+		t.Fatalf("pg.Count = %d, err=%v", cnt, err)
+	}
+	all, err := pg.List(ctx)
+	if err != nil || len(all) < 1 {
+		t.Fatalf("pg.List = %d, err=%v", len(all), err)
+	}
+	byID, err := pg.GetByID(ctx, created.ID)
+	if err != nil || byID.Email != email {
+		t.Fatalf("pg.GetByID = %+v, err=%v", byID, err)
+	}
+	byEmail, err := pg.GetByEmail(ctx, email)
+	if err != nil || byEmail.ID != created.ID {
+		t.Fatalf("pg.GetByEmail = %+v, err=%v", byEmail, err)
+	}
+	if _, err := pg.GetByID(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByID missing err = %v, want ErrNotFound", err)
+	}
+	if _, err := pg.GetByEmail(ctx, "nonexistent-"+uuid.NewString()+"@example.com"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByEmail missing err = %v, want ErrNotFound", err)
+	}
+
+	newRole := auth.RoleOperator
+	inactive := false
+	updated, err := pg.Update(ctx, created.ID, &newRole, &inactive)
+	if err != nil || updated.Role != auth.RoleOperator || updated.IsActive {
+		t.Fatalf("pg.Update = %+v, err=%v", updated, err)
+	}
+	if _, err := pg.Update(ctx, uuid.New(), &newRole, nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("pg.Update missing err = %v, want ErrNotFound", err)
+	}
 }

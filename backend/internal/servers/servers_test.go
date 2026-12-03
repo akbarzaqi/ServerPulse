@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/serverpulse/backend/internal/audit"
 	"github.com/serverpulse/backend/internal/auth"
+	"github.com/serverpulse/backend/internal/platform"
 	"github.com/serverpulse/backend/internal/servers"
 )
 
@@ -280,7 +282,7 @@ func TestTouchHeartbeatUpdatesStatusAndCapabilities(t *testing.T) {
 		AllowedServices:   []string{"docker"},
 		AllowedContainers: []string{"web"},
 	}
-	if err := svc.TouchHeartbeat(ctx, reg.ServerID, newCaps); err != nil {
+	if _, err := svc.TouchHeartbeat(ctx, reg.ServerID, newCaps); err != nil {
 		t.Fatalf("TouchHeartbeat: %v", err)
 	}
 
@@ -407,5 +409,301 @@ func TestHandlerCRUDAndEnrollment(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("GetServer after delete status = %d, want 404", rec.Code)
+	}
+
+	// 8. Handler error paths & store nil-pool guards.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		want   int
+	}{
+		{"CreateToken bad JSON", http.MethodPost, "/api/v1/servers/enrollment-tokens", "{", http.StatusBadRequest},
+		{"CreateToken missing server_name", http.MethodPost, "/api/v1/servers/enrollment-tokens", `{"server_name":" "}`, http.StatusBadRequest},
+		{"RegisterAgent bad JSON", http.MethodPost, "/api/v1/agents/register", "{", http.StatusBadRequest},
+		{"RegisterAgent invalid token", http.MethodPost, "/api/v1/agents/register", `{"token":"bad"}`, http.StatusUnauthorized},
+		{"GetServer bad id", http.MethodGet, "/api/v1/servers/not-a-uuid", "", http.StatusBadRequest},
+		{"UpdateServer bad id", http.MethodPatch, "/api/v1/servers/not-a-uuid", `{"name":"x"}`, http.StatusBadRequest},
+		{"UpdateServer bad JSON", http.MethodPatch, "/api/v1/servers/" + uuid.NewString(), "{", http.StatusBadRequest},
+		{"UpdateServer empty name", http.MethodPatch, "/api/v1/servers/" + uuid.NewString(), `{"name":" "}`, http.StatusBadRequest},
+		{"UpdateServer not found", http.MethodPatch, "/api/v1/servers/" + uuid.NewString(), `{"name":"x"}`, http.StatusNotFound},
+		{"DeleteServer bad id", http.MethodDelete, "/api/v1/servers/not-a-uuid", "", http.StatusBadRequest},
+		{"DeleteServer not found", http.MethodDelete, "/api/v1/servers/" + uuid.NewString(), "", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, r)
+			if rr.Code != tc.want {
+				t.Fatalf("%s status = %d, want %d; body=%s", tc.name, rr.Code, tc.want, rr.Body.String())
+			}
+		})
+	}
+
+	// Heartbeat helper nil-store branch.
+	if err := servers.CheckOfflineServers(context.Background(), nil, 0, nil); err != nil {
+		t.Fatalf("CheckOfflineServers(nil) = %v", err)
+	}
+
+	// PGStore nil pool guards.
+	pg := servers.NewPGStore(nil)
+	if _, err := pg.CreateEnrollmentToken(context.Background(), servers.EnrollmentToken{}); err == nil {
+		t.Fatal("PGStore(nil).CreateEnrollmentToken expected error")
+	}
+	if _, _, err := pg.RedeemEnrollmentToken(context.Background(), "h", "h", "1.1.1.1", "linux", "1", servers.Capabilities{}, "s"); err == nil {
+		t.Fatal("PGStore(nil).RedeemEnrollmentToken expected error")
+	}
+	if _, err := pg.GetAgentByID(context.Background(), uuid.New()); err == nil {
+		t.Fatal("PGStore(nil).GetAgentByID expected error")
+	}
+	if _, err := pg.TouchHeartbeat(context.Background(), uuid.New(), nil); err == nil {
+		t.Fatal("PGStore(nil).TouchHeartbeat expected error")
+	}
+	if _, err := pg.MarkOfflineServers(context.Background(), time.Now()); err == nil {
+		t.Fatal("PGStore(nil).MarkOfflineServers expected error")
+	}
+	if _, err := pg.ListServers(context.Background(), servers.ListServersFilter{}); err == nil {
+		t.Fatal("PGStore(nil).ListServers expected error")
+	}
+	if _, err := pg.GetServer(context.Background(), uuid.New()); err == nil {
+		t.Fatal("PGStore(nil).GetServer expected error")
+	}
+	if _, err := pg.UpdateServer(context.Background(), uuid.New(), servers.UpdateServerInput{}); err == nil {
+		t.Fatal("PGStore(nil).UpdateServer expected error")
+	}
+	if err := pg.DeleteServer(context.Background(), uuid.New()); err == nil {
+		t.Fatal("PGStore(nil).DeleteServer expected error")
+	}
+
+	// ListServers filters (status, tag, search) & nil service guards.
+	reg2 := func(name string, tags []string) servers.Server {
+		tok, _ := svc.CreateEnrollmentToken(context.Background(), servers.CreateEnrollmentTokenInput{ServerName: name, Tags: tags})
+		res, _ := svc.RegisterAgent(context.Background(), servers.RegisterAgentInput{Token: tok.Token, Hostname: name + ".local", IP: "10.1.2.3", OS: "linux"})
+		return res.Server
+	}
+	sA := reg2("alpha-api", []string{"prod", "api"})
+	_ = reg2("beta-db", []string{"staging"})
+
+	if found, err := svc.ListServers(context.Background(), servers.ListServersFilter{Status: servers.StatusOnline, Tag: "api", Search: "10.1.2"}); err != nil || len(found) != 1 || found[0].ID != sA.ID {
+		t.Fatalf("ListServers filtered = %+v, err=%v", found, err)
+	}
+	if found, err := svc.ListServers(context.Background(), servers.ListServersFilter{Search: "no-match-xyz"}); err != nil || len(found) != 0 {
+		t.Fatalf("ListServers non-matching search = %+v, err=%v", found, err)
+	}
+
+	// Expired enrollment token is rejected on RegisterAgent.
+	expTok, err := svc.CreateEnrollmentToken(context.Background(), servers.CreateEnrollmentTokenInput{
+		ServerName: "expired-node",
+		TTL:        time.Nanosecond,
+	})
+	if err != nil {
+		t.Fatalf("CreateEnrollmentToken expired: %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if _, err := svc.RegisterAgent(context.Background(), servers.RegisterAgentInput{Token: expTok.Token}); !errors.Is(err, servers.ErrTokenInvalidOrUsed) {
+		t.Fatalf("expired token RegisterAgent err = %v, want ErrTokenInvalidOrUsed", err)
+	}
+	// ListServers HTTP query filters.
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/servers?status=online&tag=prod&search=alpha", nil)
+	listRec := httptest.NewRecorder()
+	h.ListServers(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("ListServers query = %d, want 200", listRec.Code)
+	}
+
+	// CreateEnrollmentToken with ttl_minutes and nil handler checks.
+	tokReq := httptest.NewRequest(http.MethodPost, "/api/v1/enroll/token", bytes.NewBufferString(`{"server_name":"ttl-srv","ttl_minutes":5}`))
+	tokReq = tokReq.WithContext(auth.WithClaims(tokReq.Context(), adminClaims))
+	tokRec := httptest.NewRecorder()
+	h.CreateEnrollmentToken(tokRec, tokReq)
+	if tokRec.Code != http.StatusCreated {
+		t.Fatalf("CreateEnrollmentToken ttl_minutes = %d, want 201", tokRec.Code)
+	}
+
+	nilSvc := servers.NewService(nil, nil)
+	if _, err := nilSvc.CreateEnrollmentToken(context.Background(), servers.CreateEnrollmentTokenInput{ServerName: "x"}); err == nil {
+		t.Fatal("nilSvc.CreateEnrollmentToken expected error")
+	}
+	if _, err := nilSvc.RegisterAgent(context.Background(), servers.RegisterAgentInput{Token: "x"}); err == nil {
+		t.Fatal("nilSvc.RegisterAgent expected error")
+	}
+	if _, err := nilSvc.VerifyAgent(context.Background(), "", ""); err == nil {
+		t.Fatal("nilSvc.VerifyAgent expected error")
+	}
+	if _, err := nilSvc.TouchHeartbeat(context.Background(), uuid.New(), nil); err == nil {
+		t.Fatal("nilSvc.TouchHeartbeat expected error")
+	}
+	if _, err := nilSvc.ListServers(context.Background(), servers.ListServersFilter{}); err == nil {
+		t.Fatal("nilSvc.ListServers expected error")
+	}
+	if _, err := nilSvc.GetServer(context.Background(), uuid.New()); err == nil {
+		t.Fatal("nilSvc.GetServer expected error")
+	}
+	if _, err := nilSvc.UpdateServer(context.Background(), uuid.New(), servers.UpdateServerInput{}, nil); err == nil {
+		t.Fatal("nilSvc.UpdateServer expected error")
+	}
+	if err := nilSvc.DeleteServer(context.Background(), uuid.New(), nil); err == nil {
+		t.Fatal("nilSvc.DeleteServer expected error")
+	}
+
+	// Handler 500 error paths via failing store.
+	errH := servers.NewHandler(servers.NewService(failingServersStore{}, nil))
+	errGet := httptest.NewRequest(http.MethodGet, "/api/v1/servers/"+sA.ID.String(), nil)
+	errGet.SetPathValue("id", sA.ID.String())
+	errUpd := httptest.NewRequest(http.MethodPatch, "/api/v1/servers/"+sA.ID.String(), bytes.NewBufferString(`{"name":"x"}`))
+	errUpd.SetPathValue("id", sA.ID.String())
+	errDel := httptest.NewRequest(http.MethodDelete, "/api/v1/servers/"+sA.ID.String(), nil)
+	errDel.SetPathValue("id", sA.ID.String())
+	for _, tc := range []struct {
+		fn  http.HandlerFunc
+		req *http.Request
+	}{
+		{errH.CreateEnrollmentToken, httptest.NewRequest(http.MethodPost, "/api/v1/enroll/token", bytes.NewBufferString(`{"server_name":"x"}`))},
+		{errH.RegisterAgent, httptest.NewRequest(http.MethodPost, "/api/v1/agent/register", bytes.NewBufferString(`{"token":"tok"}`))},
+		{errH.ListServers, httptest.NewRequest(http.MethodGet, "/api/v1/servers", nil)},
+		{errH.GetServer, errGet},
+		{errH.UpdateServer, errUpd},
+		{errH.DeleteServer, errDel},
+	} {
+		rec := httptest.NewRecorder()
+		tc.fn(rec, tc.req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("failingServersStore expected 500, got %d", rec.Code)
+		}
+	}
+	if err := servers.CheckOfflineServers(context.Background(), failingServersStore{}, 0, nil); err == nil {
+		t.Fatal("CheckOfflineServers expected error")
+	}
+}
+
+type failingServersStore struct{}
+
+func (failingServersStore) CreateEnrollmentToken(context.Context, servers.EnrollmentToken) (servers.EnrollmentToken, error) {
+	return servers.EnrollmentToken{}, errors.New("db err")
+}
+func (failingServersStore) RedeemEnrollmentToken(context.Context, string, string, string, string, string, servers.Capabilities, string) (servers.Server, servers.Agent, error) {
+	return servers.Server{}, servers.Agent{}, errors.New("db err")
+}
+func (failingServersStore) GetAgentByID(context.Context, uuid.UUID) (servers.Agent, error) {
+	return servers.Agent{}, errors.New("db err")
+}
+func (failingServersStore) TouchHeartbeat(context.Context, uuid.UUID, *servers.Capabilities) (bool, error) {
+	return false, errors.New("db err")
+}
+func (failingServersStore) MarkOfflineServers(context.Context, time.Time) ([]servers.Server, error) {
+	return nil, errors.New("db err")
+}
+func (failingServersStore) ListServers(context.Context, servers.ListServersFilter) ([]servers.Server, error) {
+	return nil, errors.New("db err")
+}
+func (failingServersStore) GetServer(context.Context, uuid.UUID) (servers.Server, error) {
+	return servers.Server{}, errors.New("db err")
+}
+func (failingServersStore) UpdateServer(context.Context, uuid.UUID, servers.UpdateServerInput) (servers.Server, error) {
+	return servers.Server{}, errors.New("db err")
+}
+func (failingServersStore) DeleteServer(context.Context, uuid.UUID) error { return errors.New("db err") }
+
+func TestServersPGStoreIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping Postgres integration test")
+	}
+
+	ctx := context.Background()
+	pool, err := platform.NewDB(ctx, dsn)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	defer pool.Close()
+
+	if err := platform.RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	pg := servers.NewPGStore(pool)
+	tokenHash := servers.HashSecret("raw-tok-" + uuid.NewString())
+	tok, err := pg.CreateEnrollmentToken(ctx, servers.EnrollmentToken{
+		TokenHash:  tokenHash,
+		ServerName: "pg-node-" + uuid.NewString()[:8],
+		Tags:       []string{"pgtest", "api"},
+		ExpiresAt:  time.Now().UTC().Add(15 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateEnrollmentToken: %v", err)
+	}
+
+	srv, ag, err := pg.RedeemEnrollmentToken(ctx, tokenHash, tok.ServerName+".local", "10.20.0.1", "Ubuntu", "1.0.0", servers.Capabilities{
+		AllowedServices:   []string{"nginx"},
+		AllowedContainers: []string{"api"},
+	}, servers.HashSecret("agent-secret"))
+	if err != nil {
+		t.Fatalf("RedeemEnrollmentToken: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = pg.DeleteServer(context.Background(), srv.ID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM enrollment_tokens WHERE id = $1`, tok.ID)
+	})
+
+	// Re-redeeming fails.
+	if _, _, err := pg.RedeemEnrollmentToken(ctx, tokenHash, "h", "1.1.1.1", "linux", "1", servers.Capabilities{}, "s"); !errors.Is(err, servers.ErrTokenInvalidOrUsed) {
+		t.Fatalf("re-redeem err = %v, want ErrTokenInvalidOrUsed", err)
+	}
+
+	gotAg, err := pg.GetAgentByID(ctx, ag.ID)
+	if err != nil || gotAg.ServerID != srv.ID {
+		t.Fatalf("GetAgentByID = %+v, err=%v", gotAg, err)
+	}
+
+	// Online heartbeat -> recovered=false.
+	rec1, err := pg.TouchHeartbeat(ctx, srv.ID, nil)
+	if err != nil || rec1 {
+		t.Fatalf("TouchHeartbeat online: recovered=%v err=%v, want false/nil", rec1, err)
+	}
+
+	// Backdate last_seen and mark offline, then heartbeat with new caps -> recovered=true.
+	if _, err := pool.Exec(ctx, `UPDATE servers SET last_seen = NOW() - INTERVAL '5 minutes' WHERE id = $1`, srv.ID); err != nil {
+		t.Fatalf("backdate last_seen: %v", err)
+	}
+	off, err := pg.MarkOfflineServers(ctx, time.Now().UTC().Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("MarkOfflineServers: %v", err)
+	}
+	sawOffline := false
+	for _, s := range off {
+		if s.ID == srv.ID {
+			sawOffline = true
+		}
+	}
+	if !sawOffline {
+		t.Fatalf("expected server %s to be marked offline", srv.ID)
+	}
+
+	rec2, err := pg.TouchHeartbeat(ctx, srv.ID, &servers.Capabilities{AllowedServices: []string{"docker"}})
+	if err != nil || !rec2 {
+		t.Fatalf("TouchHeartbeat after offline: recovered=%v err=%v, want true/nil", rec2, err)
+	}
+
+	list, err := pg.ListServers(ctx, servers.ListServersFilter{Status: servers.StatusOnline, Tag: "pgtest", Search: srv.Name})
+	if err != nil || len(list) != 1 || list[0].ID != srv.ID {
+		t.Fatalf("ListServers = %+v, err=%v", list, err)
+	}
+
+	newName := srv.Name + "-upd"
+	upd, err := pg.UpdateServer(ctx, srv.ID, servers.UpdateServerInput{Name: &newName})
+	if err != nil || upd.Name != newName {
+		t.Fatalf("UpdateServer = %+v, err=%v", upd, err)
+	}
+	gotSrv, err := pg.GetServer(ctx, srv.ID)
+	if err != nil || gotSrv.Name != newName {
+		t.Fatalf("GetServer = %+v, err=%v", gotSrv, err)
+	}
+
+	if err := pg.DeleteServer(ctx, srv.ID); err != nil {
+		t.Fatalf("DeleteServer: %v", err)
+	}
+	if _, err := pg.GetServer(ctx, srv.ID); !errors.Is(err, servers.ErrServerNotFound) {
+		t.Fatalf("GetServer after delete err = %v, want ErrServerNotFound", err)
 	}
 }
