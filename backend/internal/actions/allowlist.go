@@ -73,7 +73,7 @@ func ValidateAction(action string, params map[string]any, caps *servers.Capabili
 		if err := validateTargetName(target); err != nil {
 			return err
 		}
-		if caps != nil && !containsString(caps.AllowedServices, target) {
+		if caps == nil || !containsString(caps.AllowedServices, target) {
 			return fmt.Errorf("%w: service %q", ErrTargetNotAllowed, target)
 		}
 		return nil
@@ -86,7 +86,7 @@ func ValidateAction(action string, params map[string]any, caps *servers.Capabili
 		if err := validateTargetName(target); err != nil {
 			return err
 		}
-		if caps != nil && !containsString(caps.AllowedContainers, target) {
+		if caps == nil || !containsString(caps.AllowedContainers, target) {
 			return fmt.Errorf("%w: container %q", ErrTargetNotAllowed, target)
 		}
 		return nil
@@ -99,7 +99,7 @@ func ValidateAction(action string, params map[string]any, caps *servers.Capabili
 		if err := validateTargetName(target); err != nil {
 			return err
 		}
-		if caps != nil && !containsString(caps.AllowedContainers, target) {
+		if caps == nil || !containsString(caps.AllowedContainers, target) {
 			return fmt.Errorf("%w: container %q", ErrTargetNotAllowed, target)
 		}
 		if _, err := parseDockerLogsTail(params); err != nil {

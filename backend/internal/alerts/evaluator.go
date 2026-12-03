@@ -25,7 +25,15 @@ const (
 	defaultPredictionCooldown = 1 * time.Hour
 	diskPredictionAlertDays   = 7.0
 	diskPredictionCritDays    = 2.0
+	defaultEvalWorkers        = 4
+	defaultEvalShardCap       = 256
+	defaultEvalTimeout        = 10 * time.Second
 )
+
+type evalBatchJob struct {
+	serverID uuid.UUID
+	samples  []metrics.MetricSample
+}
 
 // RemediationTrigger dispatches automated remediation tasks when a rule with auto_remediate_action fires.
 type RemediationTrigger interface {
@@ -87,6 +95,7 @@ type Evaluator struct {
 	now                func() time.Time
 	anomalyInterval    time.Duration
 	predictionInterval time.Duration
+	evalShards         []chan evalBatchJob
 
 	wg sync.WaitGroup
 }
@@ -96,6 +105,10 @@ func NewEvaluator(store Store, rdb *redis.Client, notifier Notifier, hub ws.Publ
 	if notifier == nil {
 		notifier = NoopNotifier{}
 	}
+	shards := make([]chan evalBatchJob, defaultEvalWorkers)
+	for i := range shards {
+		shards[i] = make(chan evalBatchJob, defaultEvalShardCap)
+	}
 	e := &Evaluator{
 		store:              store,
 		rdb:                rdb,
@@ -104,6 +117,7 @@ func NewEvaluator(store Store, rdb *redis.Client, notifier Notifier, hub ws.Publ
 		now:                func() time.Time { return time.Now().UTC() },
 		anomalyInterval:    defaultAnomalyInterval,
 		predictionInterval: defaultPredictionInterval,
+		evalShards:         shards,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -111,6 +125,41 @@ func NewEvaluator(store Store, rdb *redis.Client, notifier Notifier, hub ws.Publ
 		}
 	}
 	return e
+}
+
+// EvaluateBatchAsync enqueues a metric batch for asynchronous threshold evaluation
+// on a sharded worker pool, preserving per-server sample ordering without blocking HTTP ingest.
+func (e *Evaluator) EvaluateBatchAsync(serverID uuid.UUID, samples []metrics.MetricSample) {
+	if len(samples) == 0 || len(e.evalShards) == 0 {
+		return
+	}
+	cp := make([]metrics.MetricSample, len(samples))
+	copy(cp, samples)
+	shard := e.evalShards[int(serverID[0])%len(e.evalShards)]
+	select {
+	case shard <- evalBatchJob{serverID: serverID, samples: cp}:
+	default:
+		slog.Warn("alerts evaluator: async queue full, dropping batch", "server_id", serverID, "samples", len(cp))
+	}
+}
+
+// ResolveOfflineAlert resolves any active offline alert for serverID when it reconnects.
+func (e *Evaluator) ResolveOfflineAlert(ctx context.Context, serverID uuid.UUID, ts time.Time) {
+	if e.store == nil {
+		return
+	}
+	if ts.IsZero() {
+		ts = e.now().UTC()
+	}
+	e.resolveIfFiring(ctx, serverID, fmt.Sprintf("offline:%s", serverID), ts)
+}
+
+func (e *Evaluator) evalBatchDetached(job evalBatchJob) {
+	evalCtx, cancel := context.WithTimeout(context.Background(), defaultEvalTimeout)
+	defer cancel()
+	for _, sm := range job.samples {
+		e.EvaluateSample(evalCtx, job.serverID, sm)
+	}
 }
 
 // EvaluateSample evaluates all enabled threshold rules matching serverID against sample.
@@ -285,9 +334,31 @@ func (e *Evaluator) emitNotificationAndWS(ctx context.Context, serverID uuid.UUI
 	}
 }
 
-// StartWorkers launches the 60s anomaly detection loop and 15m disk prediction loop.
-// Both loops stop cleanly when ctx is canceled.
+// StartWorkers launches the async batch evaluation workers, 60s anomaly detection loop,
+// and 15m disk prediction loop. All loops stop cleanly and drain queued batches when ctx is canceled.
 func (e *Evaluator) StartWorkers(ctx context.Context) {
+	for _, shard := range e.evalShards {
+		e.wg.Add(1)
+		go func(ch <-chan evalBatchJob) {
+			defer e.wg.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					for {
+						select {
+						case job := <-ch:
+							e.evalBatchDetached(job)
+						default:
+							return
+						}
+					}
+				case job := <-ch:
+					e.evalBatchDetached(job)
+				}
+			}
+		}(shard)
+	}
+
 	e.wg.Add(2)
 
 	go func() {
@@ -339,7 +410,7 @@ func (e *Evaluator) RunAnomalyCheck(ctx context.Context) {
 	since := now.Add(-1 * time.Hour)
 
 	for _, serverID := range serverIDs {
-		points, err := e.metricsStore.QueryRaw(ctx, serverID, since)
+		points, err := e.metricsStore.QueryAggregated(ctx, serverID, since)
 		if err != nil {
 			slog.ErrorContext(ctx, "alerts anomaly worker: failed to query metrics", "server_id", serverID, "error", err)
 			continue

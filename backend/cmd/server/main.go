@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -97,8 +98,12 @@ func run() error {
 	auditStore := audit.NewStore(pool)
 	auditHandler := audit.NewHandler(auditStore)
 
+	authSvc := auth.NewService(cfg, auth.NewPGUserStore(pool), rdb, auditStore)
+	authHandler := auth.NewHandler(authSvc)
+	authMW := auth.NewMiddleware(authSvc)
+
 	usersStore := users.NewPGStore(pool)
-	usersSvc := users.NewService(usersStore, auditStore)
+	usersSvc := users.NewService(usersStore, auditStore, users.WithTokenInvalidator(authSvc))
 	usersHandler := users.NewHandler(usersSvc)
 
 	if cfg.InitialAdminEmail != "" && cfg.InitialAdminPassword != "" {
@@ -114,10 +119,6 @@ func run() error {
 		}
 	}
 
-	authSvc := auth.NewService(cfg, auth.NewPGUserStore(pool), rdb, auditStore)
-	authHandler := auth.NewHandler(authSvc)
-	authMW := auth.NewMiddleware(authSvc)
-
 	serversStore := servers.NewPGStore(pool)
 	serversSvc := servers.NewService(serversStore, auditStore)
 	serversHandler := servers.NewHandler(serversSvc)
@@ -127,7 +128,12 @@ func run() error {
 		notifier = alerts.NewTelegramNotifier(cfg.TelegramBotToken, cfg.TelegramChatID)
 	}
 
-	hub := ws.NewHub(rdb, ws.WithTokenVerifier(authSvc.ParseAccessToken))
+	allowedOrigins := resolveAllowedOrigins(cfg.DemoMode)
+	hub := ws.NewHub(
+		rdb,
+		ws.WithTokenVerifier(authSvc.ParseAccessToken),
+		ws.WithOriginPatterns(wsOriginPatterns(allowedOrigins)),
+	)
 	if err := hub.Start(ctx); err != nil {
 		return fmt.Errorf("start ws hub: %w", err)
 	}
@@ -149,23 +155,26 @@ func run() error {
 		alerts.WithMetricsStore(metricsStore),
 		alerts.WithRemediationTrigger(actionsSvc),
 	)
-	alertsEval.StartWorkers(ctx)
+	workerCtx, cancelWorkers := context.WithCancel(ctx)
+	alertsEval.StartWorkers(workerCtx)
 	defer alertsEval.WaitWorkers()
+	defer cancelWorkers()
 
 	metricsHandler := metrics.NewHandler(
 		metricsStore,
 		serversSvc,
 		hub,
 		metrics.WithTaskDequeuer(actionsSvc),
-		metrics.WithOnMetricHook(alertsEval.EvaluateSample),
+		metrics.WithOnBatchHook(alertsEval.EvaluateBatchAsync),
+		metrics.WithOnRecoveryHook(alertsEval.ResolveOfflineAlert),
 	)
 
 	servers.StartHeartbeatMonitor(
-		ctx,
+		workerCtx,
 		serversStore,
 		servers.DefaultHeartbeatInterval,
 		cfg.OfflineTimeout,
-		makeOfflineCallback(ctx, alertsStore, notifier, hub),
+		makeOfflineCallback(workerCtx, alertsStore, notifier, hub),
 	)
 
 	router := NewRouter(RouterDeps{
@@ -182,13 +191,14 @@ func run() error {
 		ActionsHandler: actionsHandler,
 		AuditHandler:   auditHandler,
 		WSHub:          hub,
-		AllowedOrigins: resolveAllowedOrigins(),
+		AllowedOrigins: allowedOrigins,
 	})
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
@@ -219,8 +229,8 @@ func run() error {
 func NewRouter(deps RouterDeps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
+	r.Use(securityHeadersMiddleware)
 	r.Use(corsMiddleware(deps.AllowedOrigins))
 
 	if deps.HealthHandler != nil {
@@ -228,23 +238,24 @@ func NewRouter(deps RouterDeps) http.Handler {
 	}
 	r.Handle("/metrics", platform.MetricsHandler())
 
-	authLimiter := platform.RateLimitMiddleware(deps.Redis, 20, time.Minute)
-	ingestLimiter := platform.RateLimitMiddleware(deps.Redis, resolveIngestRateLimit(), time.Minute)
+	authLimiter := platform.RateLimitMiddleware(deps.Redis, 20, time.Minute, deps.Config.TrustedProxies...)
+	ingestLimiter := platform.RateLimitMiddleware(deps.Redis, resolveIngestRateLimit(), time.Minute, deps.Config.TrustedProxies...)
 
 	r.Route("/api/v1", func(r chi.Router) {
 		// Auth endpoints (rate-limited).
 		r.Route("/auth", func(r chi.Router) {
 			r.Use(authLimiter)
 			r.Post("/login", deps.AuthHandler.Login)
+			r.Post("/refresh", deps.AuthHandler.Refresh)
 			r.Post("/logout", deps.AuthHandler.Logout)
 			r.Post("/demo-login", deps.AuthHandler.DemoLogin)
 			r.With(deps.AuthMiddleware.Authenticate).Get("/me", deps.AuthHandler.Me)
 		})
 
 		// Agent endpoints (public enrollment or X-Agent-ID / X-Agent-Secret auth).
-		r.Post("/agent/register", deps.ServersHandler.RegisterAgent)
+		r.With(authLimiter).Post("/agent/register", deps.ServersHandler.RegisterAgent)
 		r.With(ingestLimiter).Post("/agent/metrics", deps.MetricsHandler.Ingest)
-		r.Post("/agent/tasks/{id}/result", withPathParams(deps.ActionsHandler.ReportTaskResult))
+		r.With(ingestLimiter).Post("/agent/tasks/{id}/result", withPathParams(deps.ActionsHandler.ReportTaskResult))
 
 		// WebSocket live stream (authenticates via ws.WithTokenVerifier).
 		r.Get("/ws", deps.WSHub.ServeWS)
@@ -436,19 +447,59 @@ func resolveIngestRateLimit() int {
 	return defaultLimit
 }
 
-func resolveAllowedOrigins() []string {
-	origins := []string{"http://localhost:3000", "http://127.0.0.1:3000"}
-	if appURL := strings.TrimRight(strings.TrimSpace(os.Getenv("NEXT_PUBLIC_APP_URL")), "/"); appURL != "" {
-		origins = append(origins, appURL)
+func resolveAllowedOrigins(demoMode bool) []string {
+	var origins []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if trimmed == "" {
+			return
+		}
+		if _, exists := seen[trimmed]; exists {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		origins = append(origins, trimmed)
 	}
-	if extra := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS")); extra != "" {
+
+	if demoMode {
+		add("http://localhost:3000")
+		add("http://127.0.0.1:3000")
+	}
+	if appURL := os.Getenv("NEXT_PUBLIC_APP_URL"); appURL != "" {
+		add(appURL)
+	}
+	if extra := os.Getenv("CORS_ALLOWED_ORIGINS"); extra != "" {
 		for _, item := range strings.Split(extra, ",") {
-			if trimmed := strings.TrimRight(strings.TrimSpace(item), "/"); trimmed != "" {
-				origins = append(origins, trimmed)
-			}
+			add(item)
 		}
 	}
 	return origins
+}
+
+func wsOriginPatterns(allowedOrigins []string) []string {
+	patterns := make([]string, 0, len(allowedOrigins))
+	for _, raw := range allowedOrigins {
+		trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if trimmed == "" {
+			continue
+		}
+		if u, err := url.Parse(trimmed); err == nil && u.Scheme != "" && u.Host != "" {
+			patterns = append(patterns, u.Scheme+"://"+u.Host)
+			continue
+		}
+		patterns = append(patterns, trimmed)
+	}
+	return patterns
+}
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {

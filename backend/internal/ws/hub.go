@@ -73,6 +73,7 @@ func WithWriteTimeout(d time.Duration) Option {
 func WithOriginPatterns(patterns []string) Option {
 	return func(h *Hub) {
 		h.originPatterns = append([]string(nil), patterns...)
+		h.originPatternsSet = true
 	}
 }
 
@@ -83,12 +84,13 @@ type client struct {
 
 // Hub manages frontend WebSocket connections and fans out events via Redis pub/sub.
 type Hub struct {
-	rdb            *redis.Client
-	channel        string
-	verifier       TokenVerifier
-	clientBuffer   int
-	writeTimeout   time.Duration
-	originPatterns []string
+	rdb               *redis.Client
+	channel           string
+	verifier          TokenVerifier
+	clientBuffer      int
+	writeTimeout      time.Duration
+	originPatterns    []string
+	originPatternsSet bool
 
 	mu      sync.RWMutex
 	clients map[*client]struct{}
@@ -250,7 +252,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	acceptOpts := &websocket.AcceptOptions{
 		OriginPatterns: h.originPatterns,
 	}
-	if len(h.originPatterns) == 0 {
+	if !h.originPatternsSet && len(h.originPatterns) == 0 {
 		acceptOpts.InsecureSkipVerify = true
 	}
 

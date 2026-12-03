@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -95,13 +96,13 @@ func (t *TelegramNotifier) Send(ctx context.Context, evt AlertEvent) error {
 	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", t.baseURL, t.botToken)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("telegram notifier: build request: %w", err)
+		return fmt.Errorf("telegram notifier: build request: %w", sanitizeTelegramError(err, t.botToken))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("telegram notifier: send request: %w", err)
+		return fmt.Errorf("telegram notifier: send request: %w", sanitizeTelegramError(err, t.botToken))
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -139,4 +140,20 @@ func formatAlertMessage(evt AlertEvent) string {
 		evt.Message,
 		ts.Format(time.RFC3339),
 	)
+}
+
+func sanitizeTelegramError(err error, botToken string) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		cleaned := *urlErr
+		cleaned.URL = ""
+		if botToken != "" && strings.Contains(cleaned.Error(), botToken) {
+			return errors.New(strings.ReplaceAll(cleaned.Error(), botToken, "[redacted]"))
+		}
+		return &cleaned
+	}
+	if botToken != "" && strings.Contains(err.Error(), botToken) {
+		return errors.New(strings.ReplaceAll(err.Error(), botToken, "[redacted]"))
+	}
+	return err
 }

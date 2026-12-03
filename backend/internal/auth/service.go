@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,7 +34,8 @@ const (
 
 	DemoUserEmail = "demo@serverpulse.local"
 
-	revokedKeyPrefix = "auth:revoked:"
+	revokedKeyPrefix        = "auth:revoked:"
+	userInvalidBeforePrefix = "auth:user_invalid_before:"
 )
 
 var (
@@ -49,9 +51,10 @@ var (
 
 // Claims represents the JWT claims signed and verified by ServerPulse.
 type Claims struct {
-	Email     string `json:"email"`
-	Role      string `json:"role"`
-	TokenType string `json:"typ,omitempty"`
+	Email      string `json:"email"`
+	Role       string `json:"role"`
+	TokenType  string `json:"typ,omitempty"`
+	IssuedAtNs int64  `json:"iat_ns,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -236,17 +239,22 @@ func (s *Service) DemoLogin(ctx context.Context) (TokenPair, User, error) {
 	return pair, u, nil
 }
 
-// Logout revokes the supplied refresh token JTI in Redis until its expiration.
+// Logout revokes the supplied refresh token JTI in Redis until its expiration
+// and records a per-user invalidation cutoff so prior access JWTs are rejected.
 func (s *Service) Logout(ctx context.Context, refreshToken string, actor *Claims) error {
 	var targetID string
 	var actorUID *uuid.UUID
+	var invalidateUID uuid.UUID
 	actorType := audit.ActorSystem
 
 	if actor != nil {
 		targetID = actor.Subject
-		if uid, err := uuid.Parse(actor.Subject); err == nil && uid != demoUserID {
-			actorUID = &uid
-			actorType = audit.ActorUser
+		if uid, err := uuid.Parse(actor.Subject); err == nil {
+			invalidateUID = uid
+			if uid != demoUserID {
+				actorUID = &uid
+				actorType = audit.ActorUser
+			}
 		}
 	}
 
@@ -256,8 +264,11 @@ func (s *Service) Logout(ctx context.Context, refreshToken string, actor *Claims
 			if targetID == "" {
 				targetID = claims.Subject
 			}
-			if actorUID == nil {
-				if uid, parseErr := uuid.Parse(claims.Subject); parseErr == nil && uid != demoUserID {
+			if uid, parseErr := uuid.Parse(claims.Subject); parseErr == nil {
+				if invalidateUID == uuid.Nil {
+					invalidateUID = uid
+				}
+				if actorUID == nil && uid != demoUserID {
 					actorUID = &uid
 					actorType = audit.ActorUser
 				}
@@ -265,6 +276,12 @@ func (s *Service) Logout(ctx context.Context, refreshToken string, actor *Claims
 			if err := s.revokeJTI(ctx, claims.ID, claims.ExpiresAt); err != nil {
 				return err
 			}
+		}
+	}
+
+	if invalidateUID != uuid.Nil {
+		if err := s.InvalidateUser(ctx, invalidateUID); err != nil {
+			return err
 		}
 	}
 
@@ -281,6 +298,121 @@ func (s *Service) Logout(ctx context.Context, refreshToken string, actor *Claims
 	})
 
 	return nil
+}
+
+// Refresh validates a refresh JWT, checks user status/role from UserStore,
+// revokes the old refresh JTI, and issues a fresh access + rotated refresh token pair.
+func (s *Service) Refresh(ctx context.Context, refreshToken string) (TokenPair, User, error) {
+	claims, err := s.ParseRefreshToken(ctx, refreshToken)
+	if err != nil {
+		return TokenPair{}, User{}, err
+	}
+	invalid, err := s.IsUserTokenInvalid(ctx, claims)
+	if err != nil {
+		return TokenPair{}, User{}, err
+	}
+	if invalid {
+		return TokenPair{}, User{}, ErrTokenRevoked
+	}
+
+	uid, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return TokenPair{}, User{}, ErrInvalidToken
+	}
+
+	var u User
+	if s.users != nil {
+		u, err = s.users.GetByID(ctx, uid)
+		if err != nil {
+			if errors.Is(err, ErrUserNotFound) && s.demoMode && uid == demoUserID {
+				u = User{
+					ID:        demoUserID,
+					Email:     DemoUserEmail,
+					Role:      RoleViewer,
+					IsActive:  true,
+					CreatedAt: time.Now().UTC(),
+				}
+			} else {
+				return TokenPair{}, User{}, err
+			}
+		}
+	} else if s.demoMode && uid == demoUserID {
+		u = User{
+			ID:        demoUserID,
+			Email:     DemoUserEmail,
+			Role:      RoleViewer,
+			IsActive:  true,
+			CreatedAt: time.Now().UTC(),
+		}
+	} else {
+		return TokenPair{}, User{}, errors.New("auth service: nil user store")
+	}
+
+	if !u.IsActive {
+		return TokenPair{}, User{}, ErrUserInactive
+	}
+
+	if err := s.revokeJTI(ctx, claims.ID, claims.ExpiresAt); err != nil {
+		return TokenPair{}, User{}, err
+	}
+
+	pair, err := s.issueTokenPair(u)
+	if err != nil {
+		return TokenPair{}, User{}, err
+	}
+
+	var auditUID *uuid.UUID
+	actorType := audit.ActorSystem
+	if u.ID != demoUserID {
+		auditUID = &u.ID
+		actorType = audit.ActorUser
+	}
+	s.recordAudit(ctx, audit.Entry{
+		UserID:     auditUID,
+		ActorType:  actorType,
+		Action:     "auth.refresh",
+		TargetType: "user",
+		TargetID:   u.ID.String(),
+		Detail:     map[string]any{"email": u.Email, "role": u.Role},
+	})
+
+	return pair, u, nil
+}
+
+// InvalidateUser records a per-user cutoff timestamp in Redis so any access JWT issued
+// earlier is rejected until AccessTokenTTL expires.
+func (s *Service) InvalidateUser(ctx context.Context, userID uuid.UUID) error {
+	if s.rdb == nil || userID == uuid.Nil {
+		return nil
+	}
+	nowNs := strconv.FormatInt(time.Now().UTC().UnixNano(), 10)
+	if err := s.rdb.Set(ctx, userInvalidBeforePrefix+userID.String(), nowNs, AccessTokenTTL).Err(); err != nil {
+		return fmt.Errorf("auth service: invalidate user tokens: %w", err)
+	}
+	return nil
+}
+
+// IsUserTokenInvalid reports whether claims were issued before the user's invalidation cutoff.
+func (s *Service) IsUserTokenInvalid(ctx context.Context, claims Claims) (bool, error) {
+	if s.rdb == nil || claims.Subject == "" {
+		return false, nil
+	}
+	raw, err := s.rdb.Get(ctx, userInvalidBeforePrefix+claims.Subject).Result()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("auth service: check user invalid_before: %w", err)
+	}
+	invalidBefore, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if parseErr != nil {
+		return true, nil
+	}
+	issuedAtNs := claims.IssuedAtNs
+	if issuedAtNs == 0 && claims.IssuedAt != nil {
+		issuedAtNs = claims.IssuedAt.Time.UnixNano()
+	}
+	return issuedAtNs < invalidBefore, nil
 }
 
 // ParseAccessToken verifies an HS256 access JWT and returns its claims.
@@ -336,11 +468,13 @@ func (s *Service) revokeJTI(ctx context.Context, jti string, exp *jwt.NumericDat
 
 func (s *Service) issueTokenPair(u User) (TokenPair, error) {
 	now := time.Now().UTC()
+	nowNs := now.UnixNano()
 
 	accessToken, err := s.signToken(Claims{
-		Email:     u.Email,
-		Role:      u.Role,
-		TokenType: TokenTypeAccess,
+		Email:      u.Email,
+		Role:       u.Role,
+		TokenType:  TokenTypeAccess,
+		IssuedAtNs: nowNs,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   u.ID.String(),
 			ID:        uuid.NewString(),
@@ -353,9 +487,10 @@ func (s *Service) issueTokenPair(u User) (TokenPair, error) {
 	}
 
 	refreshToken, err := s.signToken(Claims{
-		Email:     u.Email,
-		Role:      u.Role,
-		TokenType: TokenTypeRefresh,
+		Email:      u.Email,
+		Role:       u.Role,
+		TokenType:  TokenTypeRefresh,
+		IssuedAtNs: nowNs,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   u.ID.String(),
 			ID:        uuid.NewString(),

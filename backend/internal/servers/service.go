@@ -219,9 +219,10 @@ func (s *Service) VerifyAgent(ctx context.Context, agentID, secret string) (uuid
 }
 
 // TouchHeartbeat refreshes a server's online status, last_seen timestamp, and optional capabilities.
-func (s *Service) TouchHeartbeat(ctx context.Context, serverID uuid.UUID, caps *Capabilities) error {
+// It returns true if the server transitioned from offline to online.
+func (s *Service) TouchHeartbeat(ctx context.Context, serverID uuid.UUID, caps *Capabilities) (bool, error) {
 	if s.store == nil {
-		return errors.New("servers service: nil store")
+		return false, errors.New("servers service: nil store")
 	}
 	return s.store.TouchHeartbeat(ctx, serverID, caps)
 }

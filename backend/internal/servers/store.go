@@ -134,7 +134,7 @@ type Store interface {
 	CreateEnrollmentToken(ctx context.Context, tok EnrollmentToken) (EnrollmentToken, error)
 	RedeemEnrollmentToken(ctx context.Context, tokenHash, hostname, ip, osName, version string, caps Capabilities, agentSecretHash string) (Server, Agent, error)
 	GetAgentByID(ctx context.Context, agentID uuid.UUID) (Agent, error)
-	TouchHeartbeat(ctx context.Context, serverID uuid.UUID, caps *Capabilities) error
+	TouchHeartbeat(ctx context.Context, serverID uuid.UUID, caps *Capabilities) (bool, error)
 	MarkOfflineServers(ctx context.Context, cutoff time.Time) ([]Server, error)
 	ListServers(ctx context.Context, filter ListServersFilter) ([]Server, error)
 	GetServer(ctx context.Context, id uuid.UUID) (Server, error)
@@ -286,59 +286,63 @@ func (s *PGStore) GetAgentByID(ctx context.Context, agentID uuid.UUID) (Agent, e
 	return ag, nil
 }
 
-func (s *PGStore) TouchHeartbeat(ctx context.Context, serverID uuid.UUID, caps *Capabilities) error {
+func (s *PGStore) TouchHeartbeat(ctx context.Context, serverID uuid.UUID, caps *Capabilities) (bool, error) {
 	if s.pool == nil {
-		return errors.New("servers store: nil database pool")
+		return false, errors.New("servers store: nil database pool")
 	}
+	const touchQuery = `
+		WITH prev AS (
+			SELECT status FROM servers WHERE id = $2 FOR UPDATE
+		)
+		UPDATE servers s
+		SET status = $1, last_seen = NOW()
+		FROM prev
+		WHERE s.id = $2
+		RETURNING (prev.status = $3)
+	`
 	if caps == nil {
-		tag, err := s.pool.Exec(ctx, `
-			UPDATE servers
-			SET status = $1, last_seen = NOW()
-			WHERE id = $2
-		`, StatusOnline, serverID)
+		var recovered bool
+		err := s.pool.QueryRow(ctx, touchQuery, StatusOnline, serverID, StatusOffline).Scan(&recovered)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, ErrServerNotFound
+		}
 		if err != nil {
-			return fmt.Errorf("servers store: touch heartbeat: %w", err)
+			return false, fmt.Errorf("servers store: touch heartbeat: %w", err)
 		}
-		if tag.RowsAffected() == 0 {
-			return ErrServerNotFound
-		}
-		return nil
+		return recovered, nil
 	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("servers store: begin heartbeat tx: %w", err)
+		return false, fmt.Errorf("servers store: begin heartbeat tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	tag, err := tx.Exec(ctx, `
-		UPDATE servers
-		SET status = $1, last_seen = NOW()
-		WHERE id = $2
-	`, StatusOnline, serverID)
-	if err != nil {
-		return fmt.Errorf("servers store: touch heartbeat: %w", err)
+	var recovered bool
+	err = tx.QueryRow(ctx, touchQuery, StatusOnline, serverID, StatusOffline).Scan(&recovered)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrServerNotFound
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrServerNotFound
+	if err != nil {
+		return false, fmt.Errorf("servers store: touch heartbeat: %w", err)
 	}
 
 	capsJSON, err := json.Marshal(normalizeCapabilities(*caps))
 	if err != nil {
-		return fmt.Errorf("servers store: marshal capabilities: %w", err)
+		return false, fmt.Errorf("servers store: marshal capabilities: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE agents
 		SET capabilities = $1
 		WHERE server_id = $2
 	`, capsJSON, serverID); err != nil {
-		return fmt.Errorf("servers store: update agent capabilities: %w", err)
+		return false, fmt.Errorf("servers store: update agent capabilities: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("servers store: commit heartbeat tx: %w", err)
+		return false, fmt.Errorf("servers store: commit heartbeat tx: %w", err)
 	}
-	return nil
+	return recovered, nil
 }
 
 func (s *PGStore) MarkOfflineServers(ctx context.Context, cutoff time.Time) ([]Server, error) {
@@ -643,14 +647,15 @@ func (m *MemoryStore) GetAgentByID(_ context.Context, agentID uuid.UUID) (Agent,
 	return m.copyAgent(ag), nil
 }
 
-func (m *MemoryStore) TouchHeartbeat(_ context.Context, serverID uuid.UUID, caps *Capabilities) error {
+func (m *MemoryStore) TouchHeartbeat(_ context.Context, serverID uuid.UUID, caps *Capabilities) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	srv, ok := m.servers[serverID]
 	if !ok {
-		return ErrServerNotFound
+		return false, ErrServerNotFound
 	}
+	recovered := srv.Status == StatusOffline
 	now := time.Now().UTC()
 	srv.Status = StatusOnline
 	srv.LastSeen = &now
@@ -664,7 +669,7 @@ func (m *MemoryStore) TouchHeartbeat(_ context.Context, serverID uuid.UUID, caps
 			}
 		}
 	}
-	return nil
+	return recovered, nil
 }
 
 func (m *MemoryStore) MarkOfflineServers(_ context.Context, cutoff time.Time) ([]Server, error) {

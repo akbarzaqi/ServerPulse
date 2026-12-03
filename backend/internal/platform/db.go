@@ -40,7 +40,20 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("nil database pool")
 	}
 
-	_, err := pool.Exec(ctx, `
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(72839104)`); err != nil {
+		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(72839104)`)
+	}()
+
+	_, err = conn.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			filename TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -70,7 +83,7 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 
 	for _, name := range files {
 		var alreadyApplied bool
-		err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE filename = $1)`, name).Scan(&alreadyApplied)
+		err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE filename = $1)`, name).Scan(&alreadyApplied)
 		if err != nil {
 			return fmt.Errorf("check migration %s: %w", name, err)
 		}
@@ -84,12 +97,12 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 
 		for _, stmt := range splitSQLStatements(string(raw)) {
-			if _, err := pool.Exec(ctx, stmt); err != nil {
+			if _, err := conn.Exec(ctx, stmt); err != nil {
 				return fmt.Errorf("exec migration %s: %w", name, err)
 			}
 		}
 
-		if _, err := pool.Exec(ctx, `INSERT INTO schema_migrations (filename) VALUES ($1)`, name); err != nil {
+		if _, err := conn.Exec(ctx, `INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT (filename) DO NOTHING`, name); err != nil {
 			return fmt.Errorf("record migration %s: %w", name, err)
 		}
 	}

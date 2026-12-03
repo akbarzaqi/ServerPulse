@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-serverpulse}
       POSTGRES_DB: ${POSTGRES_DB:-serverpulse}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - timescaledb_data:/var/lib/postgresql/data
     healthcheck:
@@ -17,10 +17,11 @@ services:
 
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-serverpulse_dev_redis}"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=${REDIS_PASSWORD:-serverpulse_dev_redis} redis-cli ping"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -40,8 +41,10 @@ services:
       PORT: "8080"
       DATABASE_URL: postgres://${POSTGRES_USER:-serverpulse}:${POSTGRES_PASSWORD:-serverpulse}@timescaledb:5432/${POSTGRES_DB:-serverpulse}?sslmode=disable
       REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-serverpulse_dev_redis}
       JWT_SECRET: ${JWT_SECRET:-dev-insecure-jwt-secret-change-in-production}
       DEMO_MODE: ${DEMO_MODE:-true}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       OFFLINE_TIMEOUT: ${OFFLINE_TIMEOUT:-30s}
       RAW_RETENTION_DAYS: ${RAW_RETENTION_DAYS:-7}
       AGG_RETENTION_DAYS: ${AGG_RETENTION_DAYS:-30}

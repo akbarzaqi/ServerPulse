@@ -185,18 +185,40 @@ func (s *PGStore) Update(ctx context.Context, id uuid.UUID, role *string, isActi
 	return u, nil
 }
 
+// TokenInvalidator invalidates previously issued JWTs for a user when role or active state changes.
+type TokenInvalidator interface {
+	InvalidateUser(ctx context.Context, userID uuid.UUID) error
+}
+
+// ServiceOption configures a users Service.
+type ServiceOption func(*Service)
+
+// WithTokenInvalidator attaches a TokenInvalidator invoked when user role or is_active changes.
+func WithTokenInvalidator(inv TokenInvalidator) ServiceOption {
+	return func(s *Service) {
+		s.invalidator = inv
+	}
+}
+
 // Service implements user management business logic and audit logging.
 type Service struct {
-	store Store
-	audit audit.Logger
+	store       Store
+	audit       audit.Logger
+	invalidator TokenInvalidator
 }
 
 // NewService creates a new users Service.
-func NewService(store Store, auditLogger audit.Logger) *Service {
-	return &Service{
+func NewService(store Store, auditLogger audit.Logger, opts ...ServiceOption) *Service {
+	s := &Service{
 		store: store,
 		audit: auditLogger,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // BootstrapAdmin creates the initial admin user only when the users table is empty.
@@ -308,9 +330,20 @@ func (s *Service) Update(ctx context.Context, actorID *uuid.UUID, targetID uuid.
 		detail["is_active"] = *input.IsActive
 	}
 
+	prev, err := s.store.GetByID(ctx, targetID)
+	if err != nil {
+		return User{}, err
+	}
+
 	u, err := s.store.Update(ctx, targetID, normalizedRole, input.IsActive)
 	if err != nil {
 		return User{}, err
+	}
+
+	if s.invalidator != nil && (prev.Role != u.Role || prev.IsActive != u.IsActive) {
+		if invErr := s.invalidator.InvalidateUser(ctx, u.ID); invErr != nil {
+			slog.ErrorContext(ctx, "failed to invalidate user tokens after update", "user_id", u.ID, "error", invErr)
+		}
 	}
 
 	actorType := audit.ActorSystem

@@ -43,6 +43,11 @@ func (m *Middleware) Authenticate(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired token"})
 			return
 		}
+		invalid, err := m.svc.IsUserTokenInvalid(r.Context(), claims)
+		if err != nil || invalid {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "token has been revoked"})
+			return
+		}
 
 		ctx := WithClaims(r.Context(), claims)
 		next.ServeHTTP(w, r.WithContext(ctx))

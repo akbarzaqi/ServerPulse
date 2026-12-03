@@ -72,6 +72,11 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	var actorPtr *Claims
 	if claims, ok := ClaimsFromContext(r.Context()); ok {
 		actorPtr = &claims
+	} else if authHeader := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(authHeader, "Bearer ") {
+		tokenStr := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+		if parsed, err := h.svc.ParseAccessToken(tokenStr); err == nil {
+			actorPtr = &parsed
+		}
 	}
 
 	if err := h.svc.Logout(r.Context(), refreshToken, actorPtr); err != nil {
@@ -81,6 +86,37 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 	clearRefreshCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
+}
+
+// Refresh handles POST /api/v1/auth/refresh.
+func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(RefreshCookieName)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "missing refresh token"})
+		return
+	}
+
+	pair, u, err := h.svc.Refresh(r.Context(), c.Value)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalidToken),
+			errors.Is(err, ErrTokenRevoked),
+			errors.Is(err, ErrUserNotFound),
+			errors.Is(err, ErrUserInactive):
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired refresh token"})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "refresh failed"})
+		}
+		return
+	}
+
+	setRefreshCookie(w, r, pair.RefreshToken)
+	writeJSON(w, http.StatusOK, tokenResponse{
+		AccessToken: pair.AccessToken,
+		TokenType:   "Bearer",
+		ExpiresIn:   pair.ExpiresIn,
+		User:        u,
+	})
 }
 
 // Me handles GET /api/v1/auth/me.

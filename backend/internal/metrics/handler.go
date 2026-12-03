@@ -23,7 +23,7 @@ const (
 // AgentService defines the subset of servers.Service needed by the metrics handler.
 type AgentService interface {
 	VerifyAgent(ctx context.Context, agentID, secret string) (uuid.UUID, error)
-	TouchHeartbeat(ctx context.Context, serverID uuid.UUID, caps *servers.Capabilities) error
+	TouchHeartbeat(ctx context.Context, serverID uuid.UUID, caps *servers.Capabilities) (bool, error)
 }
 
 // QueuedTask is a pending command dispatched to an agent in the ingest response.
@@ -40,6 +40,12 @@ type TaskDequeuer interface {
 
 // OnMetricHook is invoked for each ingested metric sample (e.g. by the alert evaluator).
 type OnMetricHook func(ctx context.Context, serverID uuid.UUID, sample MetricSample)
+
+// OnBatchHook is invoked once per ingested batch (e.g. for async alert evaluation).
+type OnBatchHook func(serverID uuid.UUID, samples []MetricSample)
+
+// OnRecoveryHook is invoked when an offline server reconnects and transitions back to online.
+type OnRecoveryHook func(ctx context.Context, serverID uuid.UUID, ts time.Time)
 
 // IngestRequest is the payload posted by host agents to POST /api/v1/agent/metrics.
 type IngestRequest struct {
@@ -80,6 +86,24 @@ func WithOnMetricHook(hook OnMetricHook) HandlerOption {
 	}
 }
 
+// WithOnBatchHook registers an async batch hook called once per ingested metric batch.
+func WithOnBatchHook(hook OnBatchHook) HandlerOption {
+	return func(h *Handler) {
+		if hook != nil {
+			h.batchHooks = append(h.batchHooks, hook)
+		}
+	}
+}
+
+// WithOnRecoveryHook registers a hook called when an offline server transitions back to online.
+func WithOnRecoveryHook(hook OnRecoveryHook) HandlerOption {
+	return func(h *Handler) {
+		if hook != nil {
+			h.recoveryHooks = append(h.recoveryHooks, hook)
+		}
+	}
+}
+
 // WithClock overrides the clock used for range query windows and default timestamps.
 func WithClock(now func() time.Time) HandlerOption {
 	return func(h *Handler) {
@@ -91,12 +115,14 @@ func WithClock(now func() time.Time) HandlerOption {
 
 // Handler exposes HTTP endpoints for agent metrics ingestion and time-series queries.
 type Handler struct {
-	store    Store
-	agents   AgentService
-	hub      ws.Publisher
-	dequeuer TaskDequeuer
-	hooks    []OnMetricHook
-	now      func() time.Time
+	store         Store
+	agents        AgentService
+	hub           ws.Publisher
+	dequeuer      TaskDequeuer
+	hooks         []OnMetricHook
+	batchHooks    []OnBatchHook
+	recoveryHooks []OnRecoveryHook
+	now           func() time.Time
 }
 
 // NewHandler creates a new metrics HTTP Handler.
@@ -174,10 +200,29 @@ func (h *Handler) Ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.agents.TouchHeartbeat(r.Context(), serverID, req.Capabilities); err != nil {
+	recovered, err := h.agents.TouchHeartbeat(r.Context(), serverID, req.Capabilities)
+	if err != nil {
 		slog.ErrorContext(r.Context(), "failed to update server heartbeat", "server_id", serverID, "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update heartbeat"})
 		return
+	}
+
+	if recovered {
+		if h.hub != nil {
+			if err := h.hub.Publish(r.Context(), ws.Event{
+				Type:      "server.status",
+				ServerID:  serverID.String(),
+				Timestamp: now,
+				Payload: map[string]any{
+					"status": servers.StatusOnline,
+				},
+			}); err != nil {
+				slog.ErrorContext(r.Context(), "failed to publish server.status online event", "server_id", serverID, "error", err)
+			}
+		}
+		for _, hook := range h.recoveryHooks {
+			hook(r.Context(), serverID, now)
+		}
 	}
 
 	latest := samples[latestIdx]
@@ -192,6 +237,9 @@ func (h *Handler) Ingest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	for _, hook := range h.batchHooks {
+		hook(serverID, samples)
+	}
 	for _, sm := range samples {
 		for _, hook := range h.hooks {
 			hook(r.Context(), serverID, sm)
