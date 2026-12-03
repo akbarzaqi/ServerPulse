@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import {
   Area,
   AreaChart,
   CartesianGrid,
   ReferenceDot,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -39,6 +40,8 @@ export function MetricChart({
   anomalies = [],
   metricKey,
 }: MetricChartProps) {
+  const gradPrefix = useId().replace(/:/g, "");
+
   const chartData = useMemo(
     () =>
       points
@@ -51,6 +54,21 @@ export function MetricChart({
   );
 
   const latest = points.length > 0 ? points[points.length - 1] : null;
+
+  const peakPoint = useMemo(() => {
+    if (chartData.length === 0 || series.length === 0) return null;
+    const primaryKey = series[0].key;
+    let best = chartData[0];
+    let bestVal = Number(best[primaryKey] ?? 0);
+    for (const row of chartData) {
+      const v = Number(row[primaryKey] ?? 0);
+      if (v > bestVal) {
+        bestVal = v;
+        best = row;
+      }
+    }
+    return { tsMs: best.tsMs, value: bestVal, color: series[0].color };
+  }, [chartData, series]);
 
   const anomalyMarkers = useMemo(() => {
     if (anomalies.length === 0 || chartData.length === 0) return [];
@@ -85,25 +103,38 @@ export function MetricChart({
   const formatValue = (v: number) => (unit === "percent" ? formatPercent(v) : formatBytesPerSec(v));
 
   return (
-    <section className="rounded-lg border border-slate-800 bg-[#111827] p-4">
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+    <section className="rounded-[24px] border border-white/[0.06] bg-[#222226] p-5">
+      <div className="mb-3.5 flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 className="text-sm font-semibold text-slate-100">{title}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-[#F4F4F6]">{title}</h3>
+            {peakPoint && (
+              <span
+                className="rounded-full px-2.5 py-0.5 text-[11px] font-bold tabular-nums"
+                style={{
+                  backgroundColor: peakPoint.color,
+                  color: "#141416",
+                }}
+              >
+                Peak {formatValue(peakPoint.value)}
+              </span>
+            )}
+          </div>
           {anomalyMarkers.length > 0 && (
-            <p className="mt-0.5 text-xs text-rose-300">
+            <p className="mt-1 text-xs text-[#FDA4AF]">
               Anomaly marker: {anomalyMarkers[0].message}
             </p>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
           {series.map((s) => (
-            <span key={s.key} className="inline-flex items-center gap-1.5 text-slate-200">
+            <span key={s.key} className="inline-flex items-center gap-1.5 text-[#F4F4F6]">
               <span
                 aria-hidden="true"
                 className="h-2 w-2 rounded-full"
                 style={{ backgroundColor: s.color }}
               />
-              <span className="text-slate-400">{s.label}:</span>
+              <span className="text-[#A8A8B3]">{s.label}:</span>
               <span className="font-semibold">
                 {latest ? formatValue(Number(latest[s.key] ?? 0)) : "—"}
               </span>
@@ -113,20 +144,35 @@ export function MetricChart({
       </div>
 
       {chartData.length === 0 ? (
-        <div className="flex h-[220px] items-center justify-center rounded border border-dashed border-slate-800 text-xs text-slate-400">
+        <div className="flex h-[220px] items-center justify-center rounded-2xl border border-dashed border-[#6B6B7A]/60 bg-[#1B1B1F]/60 text-xs text-[#A8A8B3]">
           No telemetry samples available for this range.
         </div>
       ) : (
         <div className="h-[220px] w-full">
           <ResponsiveContainer width="100%" height={220}>
-            <AreaChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-              <CartesianGrid stroke="#1e293b" strokeDasharray="3 3" vertical={false} />
+            <AreaChart data={chartData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+              <defs>
+                {series.map((s) => (
+                  <linearGradient
+                    key={s.key}
+                    id={`${gradPrefix}-${s.key}`}
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    <stop offset="0%" stopColor={s.color} stopOpacity={0.34} />
+                    <stop offset="100%" stopColor={s.color} stopOpacity={0.02} />
+                  </linearGradient>
+                ))}
+              </defs>
+              <CartesianGrid stroke="rgba(255,255,255,0.06)" strokeDasharray="3 4" vertical={false} />
               <XAxis
                 dataKey="tsMs"
                 type="number"
                 domain={["dataMin", "dataMax"]}
-                stroke="#94a3b8"
-                tick={{ fill: "#94a3b8" }}
+                stroke="#A8A8B3"
+                tick={{ fill: "#A8A8B3" }}
                 fontSize={11}
                 tickLine={false}
                 axisLine={false}
@@ -134,8 +180,8 @@ export function MetricChart({
                 tickFormatter={(value: number) => formatChartTime(value, range)}
               />
               <YAxis
-                stroke="#94a3b8"
-                tick={{ fill: "#94a3b8" }}
+                stroke="#A8A8B3"
+                tick={{ fill: "#A8A8B3" }}
                 fontSize={11}
                 tickLine={false}
                 axisLine={false}
@@ -147,11 +193,11 @@ export function MetricChart({
               />
               <Tooltip
                 contentStyle={{
-                  backgroundColor: "#0f172a",
-                  border: "1px solid #334155",
-                  borderRadius: "0.375rem",
+                  backgroundColor: "#1B1B1F",
+                  border: "1px solid #6B6B7A",
+                  borderRadius: "14px",
                   fontSize: "12px",
-                  color: "#f1f5f9",
+                  color: "#F4F4F6",
                 }}
                 labelFormatter={(label) =>
                   formatChartTime(
@@ -161,6 +207,14 @@ export function MetricChart({
                 }
                 formatter={(val: number, name: string) => [formatValue(val), name]}
               />
+              {peakPoint && (
+                <ReferenceLine
+                  x={peakPoint.tsMs}
+                  stroke={peakPoint.color}
+                  strokeDasharray="3 4"
+                  strokeOpacity={0.55}
+                />
+              )}
               {series.map((s) => (
                 <Area
                   key={s.key}
@@ -168,9 +222,9 @@ export function MetricChart({
                   dataKey={s.key}
                   name={s.label}
                   stroke={s.color}
-                  fill={s.color}
-                  fillOpacity={0.14}
-                  strokeWidth={2}
+                  fill={`url(#${gradPrefix}-${s.key})`}
+                  fillOpacity={1}
+                  strokeWidth={2.25}
                   isAnimationActive={false}
                 />
               ))}

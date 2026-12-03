@@ -87,13 +87,13 @@ export function EnrollServerModal({ open, onClose }: EnrollServerModalProps) {
       {!created ? (
         <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
-            <div role="alert" className="rounded border border-rose-700/70 bg-rose-950/60 px-3 py-2 text-xs text-rose-200">
+            <div role="alert" className="rounded-xl border border-[#FB7185]/45 bg-[#2A191E] px-3.5 py-2.5 text-xs text-[#FDA4AF]">
               {error}
             </div>
           )}
 
           <div>
-            <label htmlFor="enroll-server-name" className="block text-xs font-medium text-slate-300">
+            <label htmlFor="enroll-server-name" className="block text-xs font-semibold text-[#E4E4EA]">
               Server Name
             </label>
             <input
@@ -103,12 +103,12 @@ export function EnrollServerModal({ open, onClose }: EnrollServerModalProps) {
               value={serverName}
               onChange={(e) => setServerName(e.target.value)}
               placeholder="e.g. prod-web-02"
-              className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400"
+              className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3.5 py-2.5 text-sm text-[#F4F4F6] placeholder:text-[#A8A8B3]"
             />
           </div>
 
           <div>
-            <label htmlFor="enroll-server-tags" className="block text-xs font-medium text-slate-300">
+            <label htmlFor="enroll-server-tags" className="block text-xs font-semibold text-[#E4E4EA]">
               Tags (comma-separated)
             </label>
             <input
@@ -117,25 +117,25 @@ export function EnrollServerModal({ open, onClose }: EnrollServerModalProps) {
               value={tagsRaw}
               onChange={(e) => setTagsRaw(e.target.value)}
               placeholder="production, api, us-east"
-              className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400"
+              className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3.5 py-2.5 text-sm text-[#F4F4F6] placeholder:text-[#A8A8B3]"
             />
-            <p className="mt-1 text-xs text-slate-400">
-              Servers tagged <code className="text-amber-300">production</code> require dual-admin approval for risky actions.
+            <p className="mt-1.5 text-xs text-[#A8A8B3]">
+              Servers tagged <code className="font-mono text-[#F59B42]">production</code> require dual-admin approval for risky actions.
             </p>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2.5 pt-2">
             <button
               type="button"
               onClick={handleClose}
-              className="rounded border border-slate-500 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+              className="min-h-[36px] rounded-full border border-[#6B6B7A] bg-[#2D2D32] px-4 py-2 text-xs font-semibold text-[#F4F4F6] transition hover:bg-[#383840] motion-reduce:transition-none"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
+              className="min-h-[36px] rounded-full bg-[#465AE8] px-5 py-2 text-xs font-semibold text-white transition hover:bg-[#394BD4] disabled:opacity-50 motion-reduce:transition-none"
             >
               {submitting ? "Generating…" : "Generate Token"}
             </button>
@@ -146,22 +146,22 @@ export function EnrollServerModal({ open, onClose }: EnrollServerModalProps) {
           <div
             role="status"
             aria-live="polite"
-            className="rounded border border-emerald-700/70 bg-emerald-950/50 p-3 text-xs text-emerald-200"
+            className="rounded-2xl border border-[#CDF744]/40 bg-[#252A1B] p-3.5 text-xs text-[#E7FA9E]"
           >
             Single-use token generated for <strong>{created.server_name}</strong>. Expires{" "}
             <span className="tabular-nums">{formatDateTime(created.expires_at)}</span>. Copy this now — the raw token is never shown again.
           </div>
 
           <div>
-            <p className="text-xs font-medium text-slate-300">One-time Token</p>
-            <code className="mt-1 block break-all rounded border border-slate-700 bg-slate-950 p-2.5 font-mono text-xs text-sky-300">
+            <p className="text-xs font-semibold text-[#E4E4EA]">One-time Token</p>
+            <code className="mt-1.5 block break-all rounded-xl border border-white/[0.08] bg-[#1B1B1F] p-3 font-mono text-xs text-[#CDF744]">
               {created.token}
             </code>
           </div>
 
           <div>
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-300">Agent Enrollment Command</p>
+              <p className="text-xs font-semibold text-[#E4E4EA]">Agent Enrollment Command</p>
               <div className="flex items-center gap-2">
                 <span role="status" aria-live="polite" className="sr-only">
                   {copied ? "Enrollment command copied to clipboard." : ""}
@@ -169,18 +169,18 @@ export function EnrollServerModal({ open, onClose }: EnrollServerModalProps) {
                 <button
                   type="button"
                   onClick={handleCopy}
-                  className="rounded border border-slate-500 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-sky-400 hover:text-white"
+                  className="min-h-[30px] rounded-full border border-[#6B6B7A] bg-[#2D2D32] px-3 py-1 text-xs font-semibold text-[#F4F4F6] transition hover:border-[#CDF744] hover:text-white motion-reduce:transition-none"
                 >
                   {copied ? "Copied!" : "Copy Command"}
                 </button>
               </div>
             </div>
             {copyError && (
-              <p role="alert" className="mt-1.5 text-xs text-rose-300">
+              <p role="alert" className="mt-1.5 text-xs text-[#FDA4AF]">
                 {copyError}
               </p>
             )}
-            <pre className="mt-1 overflow-x-auto rounded border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-200">
+            <pre className="mt-1.5 overflow-x-auto rounded-xl border border-white/[0.08] bg-[#1B1B1F] p-3 font-mono text-xs text-[#F4F4F6]">
               {enrollCommand}
             </pre>
           </div>
@@ -189,7 +189,7 @@ export function EnrollServerModal({ open, onClose }: EnrollServerModalProps) {
             <button
               type="button"
               onClick={handleClose}
-              className="rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-800"
+              className="min-h-[36px] rounded-full bg-[#465AE8] px-5 py-2 text-xs font-semibold text-white transition hover:bg-[#394BD4] motion-reduce:transition-none"
             >
               Done
             </button>

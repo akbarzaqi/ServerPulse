@@ -224,21 +224,21 @@ export default function AlertsPage() {
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-7">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">Alerts &amp; Rules</h1>
-          <p className="mt-0.5 text-sm text-slate-400">
+          <h1 className="text-2xl font-bold tracking-tight text-[#F4F4F6]">Alerts &amp; Rules</h1>
+          <p className="mt-0.5 text-sm text-[#A8A8B3]">
             Threshold incidents, statistical anomalies, disk predictions, and auto-remediation policies.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           <select
             aria-label="Alert status filter"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+            className="min-h-[38px] rounded-full border border-[#6B6B7A] bg-[#222226] px-3.5 py-1.5 text-xs font-medium text-[#F4F4F6]"
           >
             <option value="all">All statuses</option>
             <option value="firing">Firing only</option>
@@ -249,7 +249,7 @@ export default function AlertsPage() {
             aria-label="Alert severity filter"
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value)}
-            className="rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+            className="min-h-[38px] rounded-full border border-[#6B6B7A] bg-[#222226] px-3.5 py-1.5 text-xs font-medium text-[#F4F4F6]"
           >
             <option value="all">All severities</option>
             <option value="critical">Critical</option>
@@ -264,7 +264,7 @@ export default function AlertsPage() {
         aria-live="polite"
         className={
           statusMessage
-            ? "rounded-lg border border-emerald-700/70 bg-emerald-950/50 px-4 py-2.5 text-xs text-emerald-200"
+            ? "rounded-2xl border border-[#CDF744]/40 bg-[#252A1B] px-4 py-2.5 text-xs text-[#E7FA9E]"
             : "sr-only"
         }
       >
@@ -274,7 +274,7 @@ export default function AlertsPage() {
       {error && <ErrorAlert message={error} onRetry={() => void loadData()} />}
 
       <section aria-label="Incidents grouped by server" className="space-y-4">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
+        <h2 className="text-base font-semibold tracking-tight text-[#F4F4F6]">
           Incidents Grouped by Server
         </h2>
 
@@ -291,40 +291,40 @@ export default function AlertsPage() {
             {groupedAlerts.map((group) => (
               <div
                 key={group.serverId}
-                className="rounded-lg border border-slate-800 bg-[#111827] p-4"
+                className="rounded-[24px] border border-white/[0.06] bg-[#222226] p-5"
               >
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
                   <div className="flex items-center gap-2.5">
                     <Link
                       href={`/servers/${group.serverId}`}
-                      className="text-sm font-semibold text-sky-300 hover:underline"
+                      className="text-sm font-semibold text-[#8EA2FF] transition hover:text-[#CDF744] hover:underline motion-reduce:transition-none"
                     >
                       {group.server?.name ?? group.serverId}
                     </Link>
                     {group.server && <StatusBadge value={group.server.status} />}
                   </div>
-                  <span className="text-xs font-medium text-slate-400 tabular-nums">
+                  <span className="font-mono text-xs font-medium text-[#A8A8B3] tabular-nums">
                     {group.firingCount} firing · {group.items.length} total
                   </span>
                 </div>
 
-                <ul className="space-y-2">
+                <ul className="space-y-2.5">
                   {group.items.map((al) => (
                     <li
                       key={al.id}
-                      className="flex flex-wrap items-start justify-between gap-3 rounded border border-slate-800 bg-slate-900/60 px-3 py-2.5 text-xs"
+                      className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-white/[0.05] bg-[#2D2D32] px-4 py-3 text-xs"
                     >
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <StatusBadge value={al.status} />
                           <StatusBadge value={al.severity} />
-                          <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
+                          <span className="rounded-full border border-white/[0.08] bg-[#1B1B1F] px-2 py-0.5 font-mono text-[11px] text-[#E4E4EA]">
                             {al.kind}
                           </span>
                         </div>
-                        <p className="text-sm text-slate-200">{al.message}</p>
+                        <p className="text-sm text-[#F4F4F6]">{al.message}</p>
                         {al.details && Object.keys(al.details).length > 0 && (
-                          <p className="font-mono text-[11px] text-slate-400">
+                          <p className="font-mono text-[11px] text-[#A8A8B3]">
                             {Object.entries(al.details)
                               .map(([k, v]) => `${k}=${String(v)}`)
                               .join(" · ")}
@@ -332,7 +332,7 @@ export default function AlertsPage() {
                         )}
                       </div>
 
-                      <div className="text-right text-slate-400 tabular-nums">
+                      <div className="text-right text-[#A8A8B3] tabular-nums">
                         <p>Started: {formatDateTime(al.started_at)}</p>
                         {al.resolved_at && <p>Resolved: {formatDateTime(al.resolved_at)}</p>}
                       </div>
@@ -346,8 +346,8 @@ export default function AlertsPage() {
       </section>
 
       <section aria-label="Alert rules and builder" className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="space-y-3 lg:col-span-2">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
+        <div className="space-y-3.5 lg:col-span-2">
+          <h2 className="text-base font-semibold tracking-tight text-[#F4F4F6]">
             Configured Alert Rules ({rules.length})
           </h2>
 
@@ -360,21 +360,21 @@ export default function AlertsPage() {
               description="Admins can define threshold rules and optional bounded auto-remediation."
             />
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               {rules.map((rule) => (
                 <div
                   key={rule.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#111827] p-4"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-[24px] border border-white/[0.06] bg-[#222226] p-5"
                 >
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-slate-100">{rule.name}</span>
+                      <span className="text-sm font-semibold text-[#F4F4F6]">{rule.name}</span>
                       <StatusBadge value={rule.severity} />
                       <StatusBadge value={rule.enabled ? "active" : "inactive"}>
                         {rule.enabled ? "enabled" : "disabled"}
                       </StatusBadge>
                     </div>
-                    <p className="font-mono text-xs text-slate-300 tabular-nums">
+                    <p className="font-mono text-xs text-[#E4E4EA] tabular-nums">
                       {rule.metric} {OPERATOR_LABELS[rule.operator]} {rule.threshold} · for{" "}
                       {rule.duration_sec}s · cooldown {rule.cooldown_sec}s · scope:{" "}
                       {rule.server_id
@@ -384,7 +384,7 @@ export default function AlertsPage() {
                           : "all servers"}
                     </p>
                     {rule.auto_remediate_action && (
-                      <p className="font-mono text-xs text-sky-300">
+                      <p className="font-mono text-xs text-[#8EA2FF]">
                         Auto-remediate: {rule.auto_remediate_action.action}{" "}
                         {JSON.stringify(rule.auto_remediate_action.params ?? {})}
                       </p>
@@ -396,14 +396,14 @@ export default function AlertsPage() {
                       <button
                         type="button"
                         onClick={() => void handleToggleRule(rule)}
-                        className="rounded border border-slate-500 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-300"
+                        className="min-h-[34px] rounded-full border border-[#6B6B7A] bg-[#2D2D32] px-3.5 py-1 text-xs font-semibold text-[#F4F4F6] transition hover:border-white hover:bg-[#383840] motion-reduce:transition-none"
                       >
                         {rule.enabled ? "Disable" : "Enable"}
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleDeleteRule(rule.id)}
-                        className="rounded border border-rose-700/70 bg-rose-950/60 px-2.5 py-1 text-xs font-medium text-rose-200 hover:bg-rose-900"
+                        className="min-h-[34px] rounded-full border border-[#FB7185]/45 bg-[#2A191E] px-3.5 py-1 text-xs font-semibold text-[#FDA4AF] transition hover:bg-[#3B1E26] motion-reduce:transition-none"
                       >
                         Delete
                       </button>
@@ -415,22 +415,22 @@ export default function AlertsPage() {
           )}
         </div>
 
-        <div className="rounded-lg border border-slate-800 bg-[#111827] p-4">
-          <h2 className="text-sm font-semibold text-slate-100">Rule Builder</h2>
+        <div className="h-fit rounded-[24px] border border-white/[0.06] bg-[#222226] p-5">
+          <h2 className="text-base font-semibold tracking-tight text-[#F4F4F6]">Rule Builder</h2>
           {!isAdmin ? (
-            <p className="mt-2 text-xs text-slate-400">
+            <p className="mt-2 text-xs text-[#A8A8B3]">
               Admin role is required to create, enable, or delete alert rules.
             </p>
           ) : (
-            <form onSubmit={handleCreateRule} className="mt-3 space-y-3">
+            <form onSubmit={handleCreateRule} className="mt-4 space-y-3.5">
               {ruleError && (
-                <div role="alert" className="rounded border border-rose-700/70 bg-rose-950/60 px-3 py-2 text-xs text-rose-200">
+                <div role="alert" className="rounded-xl border border-[#FB7185]/45 bg-[#2A191E] px-3 py-2 text-xs text-[#FDA4AF]">
                   {ruleError}
                 </div>
               )}
 
               <div>
-                <label htmlFor="rule-name" className="block text-xs font-medium text-slate-300">
+                <label htmlFor="rule-name" className="block text-xs font-semibold text-[#E4E4EA]">
                   Rule Name
                 </label>
                 <input
@@ -440,20 +440,20 @@ export default function AlertsPage() {
                   value={ruleName}
                   onChange={(e) => setRuleName(e.target.value)}
                   placeholder="e.g. High CPU Sustained"
-                  className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-400"
+                  className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3.5 py-2 text-sm text-[#F4F4F6] placeholder:text-[#A8A8B3]"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label htmlFor="rule-metric" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-metric" className="block text-xs font-semibold text-[#E4E4EA]">
                     Metric
                   </label>
                   <select
                     id="rule-metric"
                     value={metric}
                     onChange={(e) => setMetric(e.target.value as RuleMetric)}
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6]"
                   >
                     <option value="cpu">cpu (%)</option>
                     <option value="ram">ram (%)</option>
@@ -465,14 +465,14 @@ export default function AlertsPage() {
                 </div>
 
                 <div>
-                  <label htmlFor="rule-operator" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-operator" className="block text-xs font-semibold text-[#E4E4EA]">
                     Operator
                   </label>
                   <select
                     id="rule-operator"
                     value={operator}
                     onChange={(e) => setOperator(e.target.value as RuleOperator)}
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6]"
                   >
                     <option value="gt">&gt; (gt)</option>
                     <option value="gte">&gt;= (gte)</option>
@@ -482,9 +482,9 @@ export default function AlertsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-2.5">
                 <div>
-                  <label htmlFor="rule-threshold" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-threshold" className="block text-xs font-semibold text-[#E4E4EA]">
                     Threshold
                   </label>
                   <input
@@ -493,11 +493,11 @@ export default function AlertsPage() {
                     step="any"
                     value={threshold}
                     onChange={(e) => setThreshold(e.target.value)}
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100 tabular-nums"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6] tabular-nums"
                   />
                 </div>
                 <div>
-                  <label htmlFor="rule-duration" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-duration" className="block text-xs font-semibold text-[#E4E4EA]">
                     Duration (s)
                   </label>
                   <input
@@ -506,11 +506,11 @@ export default function AlertsPage() {
                     min={0}
                     value={durationSec}
                     onChange={(e) => setDurationSec(e.target.value)}
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100 tabular-nums"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6] tabular-nums"
                   />
                 </div>
                 <div>
-                  <label htmlFor="rule-cooldown" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-cooldown" className="block text-xs font-semibold text-[#E4E4EA]">
                     Cooldown (s)
                   </label>
                   <input
@@ -519,21 +519,21 @@ export default function AlertsPage() {
                     min={0}
                     value={cooldownSec}
                     onChange={(e) => setCooldownSec(e.target.value)}
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100 tabular-nums"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6] tabular-nums"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label htmlFor="rule-severity" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-severity" className="block text-xs font-semibold text-[#E4E4EA]">
                     Severity
                   </label>
                   <select
                     id="rule-severity"
                     value={severity}
                     onChange={(e) => setSeverity(e.target.value as Severity)}
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6]"
                   >
                     <option value="info">info</option>
                     <option value="warning">warning</option>
@@ -542,14 +542,14 @@ export default function AlertsPage() {
                 </div>
 
                 <div>
-                  <label htmlFor="rule-scope" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-scope" className="block text-xs font-semibold text-[#E4E4EA]">
                     Target Scope
                   </label>
                   <select
                     id="rule-scope"
                     value={scopeType}
                     onChange={(e) => setScopeType(e.target.value as "all" | "server" | "tag")}
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6]"
                   >
                     <option value="all">All servers</option>
                     <option value="tag">By tag</option>
@@ -560,7 +560,7 @@ export default function AlertsPage() {
 
               {scopeType === "tag" && (
                 <div>
-                  <label htmlFor="rule-tag" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-tag" className="block text-xs font-semibold text-[#E4E4EA]">
                     Tag Filter
                   </label>
                   <input
@@ -569,21 +569,21 @@ export default function AlertsPage() {
                     value={scopeTag}
                     onChange={(e) => setScopeTag(e.target.value)}
                     placeholder="production"
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-400"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3.5 py-2 text-sm text-[#F4F4F6] placeholder:text-[#A8A8B3]"
                   />
                 </div>
               )}
 
               {scopeType === "server" && (
                 <div>
-                  <label htmlFor="rule-server" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-server" className="block text-xs font-semibold text-[#E4E4EA]">
                     Target Server
                   </label>
                   <select
                     id="rule-server"
                     value={scopeServerId}
                     onChange={(e) => setScopeServerId(e.target.value)}
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6]"
                   >
                     {servers.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -594,15 +594,15 @@ export default function AlertsPage() {
                 </div>
               )}
 
-              <div className="border-t border-slate-800 pt-3">
-                <label htmlFor="rule-remediate" className="block text-xs font-medium text-slate-300">
+              <div className="border-t border-white/[0.08] pt-3.5">
+                <label htmlFor="rule-remediate" className="block text-xs font-semibold text-[#E4E4EA]">
                   Optional Auto-Remediation (max 3/hr)
                 </label>
                 <select
                   id="rule-remediate"
                   value={remediateAction}
                   onChange={(e) => setRemediateAction(e.target.value)}
-                  className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-2.5 py-1.5 text-sm text-slate-100"
+                  className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6]"
                 >
                   <option value="">None (alert only)</option>
                   <option value="service.restart">service.restart</option>
@@ -613,7 +613,7 @@ export default function AlertsPage() {
 
               {remediateAction && (
                 <div>
-                  <label htmlFor="rule-remediate-target" className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="rule-remediate-target" className="block text-xs font-semibold text-[#E4E4EA]">
                     {remediateAction === "service.restart" ? "Service Name" : "Container Name"}
                   </label>
                   <input
@@ -622,7 +622,7 @@ export default function AlertsPage() {
                     value={remediateTarget}
                     onChange={(e) => setRemediateTarget(e.target.value)}
                     placeholder={remediateAction === "service.restart" ? "nginx" : "api-gateway"}
-                    className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder:text-slate-400"
+                    className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3.5 py-2 text-sm text-[#F4F4F6] placeholder:text-[#A8A8B3]"
                   />
                 </div>
               )}
@@ -630,7 +630,7 @@ export default function AlertsPage() {
               <button
                 type="submit"
                 disabled={ruleSubmitting}
-                className="w-full rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
+                className="min-h-[38px] w-full rounded-full bg-[#465AE8] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#394BD4] disabled:opacity-50 motion-reduce:transition-none"
               >
                 {ruleSubmitting ? "Creating…" : "Create Rule"}
               </button>

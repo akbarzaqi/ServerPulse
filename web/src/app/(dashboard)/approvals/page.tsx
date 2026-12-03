@@ -109,8 +109,10 @@ export default function ApprovalsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">Production Approvals &amp; Tasks</h1>
-          <p className="mt-0.5 text-sm text-slate-400">
+          <h1 className="text-2xl font-bold tracking-tight text-[#F4F4F6]">
+            Production Approvals &amp; Tasks
+          </h1>
+          <p className="mt-0.5 text-sm text-[#A8A8B3]">
             Dual-admin review queue for risky actions on production-tagged servers.
           </p>
         </div>
@@ -118,14 +120,16 @@ export default function ApprovalsPage() {
         <div
           role="group"
           aria-label="Approval views"
-          className="inline-flex rounded border border-slate-500 bg-slate-900 p-0.5"
+          className="inline-flex rounded-full border border-[#6B6B7A] bg-[#1B1B1F] p-1"
         >
           <button
             type="button"
             aria-pressed={tab === "pending"}
             onClick={() => setTab("pending")}
-            className={`rounded px-3 py-1.5 text-xs font-semibold tabular-nums ${
-              tab === "pending" ? "bg-sky-700 text-white" : "text-slate-300 hover:text-white"
+            className={`min-h-[32px] rounded-full px-3.5 py-1 text-xs font-semibold tabular-nums transition motion-reduce:transition-none ${
+              tab === "pending"
+                ? "bg-[#CDF744] text-[#141416]"
+                : "text-[#A8A8B3] hover:text-white"
             }`}
           >
             Pending Approval ({pendingTasks.length})
@@ -134,8 +138,10 @@ export default function ApprovalsPage() {
             type="button"
             aria-pressed={tab === "all"}
             onClick={() => setTab("all")}
-            className={`rounded px-3 py-1.5 text-xs font-semibold tabular-nums ${
-              tab === "all" ? "bg-sky-700 text-white" : "text-slate-300 hover:text-white"
+            className={`min-h-[32px] rounded-full px-3.5 py-1 text-xs font-semibold tabular-nums transition motion-reduce:transition-none ${
+              tab === "all"
+                ? "bg-[#CDF744] text-[#141416]"
+                : "text-[#A8A8B3] hover:text-white"
             }`}
           >
             All Action Tasks ({tasks.length})
@@ -148,7 +154,7 @@ export default function ApprovalsPage() {
         aria-live="polite"
         className={
           statusMessage
-            ? "rounded-lg border border-emerald-700/70 bg-emerald-950/50 px-4 py-2.5 text-xs text-emerald-200"
+            ? "rounded-2xl border border-[#CDF744]/40 bg-[#252A1B] px-4 py-2.5 text-xs text-[#E7FA9E]"
             : "sr-only"
         }
       >
@@ -156,7 +162,7 @@ export default function ApprovalsPage() {
       </div>
 
       {!isAdmin && (
-        <div className="rounded-lg border border-slate-700 bg-slate-900/70 px-4 py-3 text-xs text-slate-300">
+        <div className="rounded-2xl border border-[#F59B42]/45 bg-[#2A2016] px-4 py-3 text-xs text-[#FCD4A4]">
           Dual-admin policy: only an <strong>admin</strong> user (different from the requester) can approve or reject pending production actions.
         </div>
       )}
@@ -188,42 +194,42 @@ export default function ApprovalsPage() {
               <li
                 key={task.id}
                 data-testid={`approval-row-${task.id}`}
-                className="rounded-lg border border-slate-800 bg-[#111827] p-4"
+                className="rounded-[24px] border border-white/[0.06] bg-[#222226] p-5"
               >
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <Link
                         href={`/servers/${task.server_id}`}
-                        className="text-sm font-semibold text-sky-300 hover:underline"
+                        className="text-sm font-semibold text-[#8EA2FF] transition hover:text-[#CDF744] hover:underline motion-reduce:transition-none"
                       >
                         {srv?.name ?? task.server_id}
                       </Link>
                       <StatusBadge value={task.status} />
-                      <code className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-xs text-slate-200">
+                      <code className="rounded-full border border-white/[0.08] bg-[#1B1B1F] px-2.5 py-0.5 font-mono text-xs text-[#F4F4F6]">
                         {task.action}
                       </code>
                       {Object.keys(task.params ?? {}).length > 0 && (
-                        <code className="font-mono text-xs text-slate-400">
+                        <code className="font-mono text-xs text-[#A8A8B3]">
                           {JSON.stringify(task.params)}
                         </code>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap gap-4 text-xs text-slate-400 tabular-nums">
+                    <div className="flex flex-wrap gap-4 text-xs text-[#A8A8B3] tabular-nums">
                       <span>Requested by: {formatRequester(task.requested_by)}</span>
                       <span>Source: {task.source}</span>
                       <span>Created: {formatDateTime(task.created_at)}</span>
                     </div>
 
                     {isPending && isSelfRequested && (
-                      <p className="text-xs font-medium text-amber-300">
+                      <p className="text-xs font-medium text-[#FBB874]">
                         Requester cannot self-approve — a second administrator must review this task.
                       </p>
                     )}
 
                     {isPending && !isAdmin && (
-                      <p className="text-xs text-slate-400">
+                      <p className="text-xs text-[#A8A8B3]">
                         Admin role required to approve or reject.
                       </p>
                     )}
@@ -235,7 +241,7 @@ export default function ApprovalsPage() {
                         type="button"
                         disabled={approveDisabled}
                         onClick={() => void handleDecision(task.id, "approve")}
-                        className="rounded bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="min-h-[36px] rounded-full bg-[#CDF744] px-4 py-1.5 text-xs font-bold text-[#141416] transition hover:bg-[#DCF97A] disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none"
                       >
                         Approve
                       </button>
@@ -243,7 +249,7 @@ export default function ApprovalsPage() {
                         type="button"
                         disabled={rejectDisabled}
                         onClick={() => void handleDecision(task.id, "reject")}
-                        className="rounded border border-rose-700/70 bg-rose-950/70 px-3.5 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-900 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="min-h-[36px] rounded-full border border-[#FB7185]/45 bg-[#2A191E] px-4 py-1.5 text-xs font-semibold text-[#FDA4AF] transition hover:bg-[#3B1E26] disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none"
                       >
                         Reject
                       </button>
@@ -252,7 +258,7 @@ export default function ApprovalsPage() {
                 </div>
 
                 {output && (
-                  <pre className="mt-3 max-h-40 overflow-auto rounded border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] text-slate-200">
+                  <pre className="mt-3.5 max-h-40 overflow-auto rounded-xl border border-white/[0.08] bg-[#1B1B1F] p-3 font-mono text-[11px] text-[#F4F4F6]">
                     {output}
                   </pre>
                 )}

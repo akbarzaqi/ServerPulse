@@ -89,7 +89,7 @@ export function Modal({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex bg-black/70 backdrop-blur-xs ${
+      className={`fixed inset-0 z-50 flex bg-black/75 backdrop-blur-xs ${
         isDrawer ? "justify-end" : "items-center justify-center p-4"
       }`}
       onMouseDown={(e) => {
@@ -104,17 +104,17 @@ export function Modal({
         aria-describedby={description ? descId : undefined}
         className={
           isDrawer
-            ? "flex h-full w-full max-w-lg flex-col border-l border-slate-700 bg-[#111827] shadow-2xl"
-            : "flex max-h-[calc(100vh-2rem)] w-full max-w-lg flex-col rounded-lg border border-slate-700 bg-[#111827] shadow-2xl"
+            ? "flex h-full w-full max-w-lg flex-col rounded-l-[24px] border-l border-[#6B6B7A]/50 bg-[#222226] shadow-2xl"
+            : "flex max-h-[calc(100vh-2rem)] w-full max-w-lg flex-col rounded-[24px] border border-[#6B6B7A]/50 bg-[#222226] shadow-2xl"
         }
       >
-        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-800 px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-white/[0.08] px-6 py-4">
           <div>
-            <h2 id={titleId} className="text-base font-semibold text-slate-100">
+            <h2 id={titleId} className="text-base font-semibold text-[#F4F4F6]">
               {title}
             </h2>
             {description && (
-              <p id={descId} className="mt-1 text-xs text-slate-400">
+              <p id={descId} className="mt-1 text-xs text-[#A8A8B3]">
                 {description}
               </p>
             )}
@@ -124,12 +124,12 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label={`Close ${title}`}
-            className="rounded border border-slate-500 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-300 hover:text-white"
+            className="min-h-[32px] rounded-full border border-[#6B6B7A] bg-[#2D2D32] px-3.5 py-1 text-xs font-semibold text-[#F4F4F6] transition hover:border-white hover:bg-[#383840] motion-reduce:transition-none"
           >
             Close
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+        <div className="flex-1 overflow-y-auto p-6">{children}</div>
       </div>
     </div>
   );

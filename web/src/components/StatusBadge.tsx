@@ -3,19 +3,19 @@ import type { ReactNode } from "react";
 export type BadgeTone = "emerald" | "amber" | "rose" | "sky" | "slate";
 
 const TONE_STYLES: Record<BadgeTone, string> = {
-  emerald: "border-emerald-700/70 bg-emerald-950/70 text-emerald-200",
-  amber: "border-amber-700/70 bg-amber-950/70 text-amber-200",
-  rose: "border-rose-700/70 bg-rose-950/70 text-rose-200",
-  sky: "border-sky-700/70 bg-sky-950/70 text-sky-200",
-  slate: "border-slate-700 bg-slate-800/80 text-slate-200",
+  emerald: "border-[#CDF744]/35 bg-[#CDF744]/14 text-[#DCF97A]",
+  amber: "border-[#F59B42]/40 bg-[#F59B42]/15 text-[#FBB874]",
+  rose: "border-[#FB7185]/40 bg-[#FB7185]/15 text-[#FDA4AF]",
+  sky: "border-[#5B73F8]/45 bg-[#465AE8]/20 text-[#C7D2FE]",
+  slate: "border-[#6B6B7A]/60 bg-[#2D2D32] text-[#E4E4EA]",
 };
 
 const DOT_STYLES: Record<BadgeTone, string> = {
-  emerald: "bg-emerald-400",
-  amber: "bg-amber-400",
-  rose: "bg-rose-400",
-  sky: "bg-sky-400",
-  slate: "bg-slate-400",
+  emerald: "bg-[#CDF744]",
+  amber: "bg-[#F59B42]",
+  rose: "bg-[#FB7185]",
+  sky: "bg-[#8EA2FF]",
+  slate: "bg-[#A8A8B3]",
 };
 
 const STATUS_MAP: Record<string, { tone: BadgeTone; label: string }> = {
@@ -56,7 +56,7 @@ export function StatusBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs font-medium uppercase tracking-wide ${TONE_STYLES[resolvedTone]}`}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${TONE_STYLES[resolvedTone]}`}
     >
       <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${DOT_STYLES[resolvedTone]}`} />
       <span>{label}</span>

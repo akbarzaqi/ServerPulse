@@ -2,19 +2,28 @@
 
 :root {
   color-scheme: dark;
-  --sp-bg: #0a0f1a;
-  --sp-surface: #111827;
-  --sp-elevated: #172133;
-  --sp-border: #263248;
-  --sp-text: #f1f5f9;
-  --sp-muted: #94a3b8;
-  --sp-accent: #0284c7;
+  --sp-bg: #161619;
+  --sp-surface: #222226;
+  --sp-elevated: #2d2d32;
+  --sp-input: #1b1b1f;
+  --sp-border: rgba(255, 255, 255, 0.08);
+  --sp-border-strong: #6b6b7a;
+  --sp-text: #f4f4f6;
+  --sp-muted: #a8a8b3;
+  --sp-lime: #cdf744;
+  --sp-cobalt: #465ae8;
+  --sp-amber: #f59b42;
+}
+
+@theme inline {
+  --font-sans: var(--font-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 body {
   background-color: var(--sp-bg);
   color: var(--sp-text);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -22,7 +31,37 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+::selection {
+  background-color: #cdf744;
+  color: #141416;
+}
+
 *:focus-visible {
-  outline: 2px solid #38bdf8;
+  outline: 2px solid #cdf744;
   outline-offset: 2px;
+}
+
+/* Subtle dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a44 #161619;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #161619;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: #3a3a44;
+  border-radius: 9999px;
+  border: 2px solid #161619;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: #525260;
 }

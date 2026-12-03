@@ -60,22 +60,22 @@ export default function AuditPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">Immutable Audit Log</h1>
-          <p className="mt-0.5 text-sm text-slate-400">
+          <h1 className="text-2xl font-bold tracking-tight text-[#F4F4F6]">Immutable Audit Log</h1>
+          <p className="mt-0.5 text-sm text-[#A8A8B3]">
             Strictly read-only append-only ledger of authentication, rules, enrollments, approvals, and agent task outcomes.
           </p>
         </div>
-        <span className="rounded border border-sky-700/70 bg-sky-950/60 px-3 py-1 text-xs font-medium text-sky-200">
+        <span className="rounded-full border border-[#5B73F8]/45 bg-[#465AE8]/20 px-3.5 py-1 text-xs font-semibold text-[#C7D2FE]">
           Read-Only Ledger
         </span>
       </div>
 
       <form
         onSubmit={handleApply}
-        className="grid grid-cols-1 gap-3 rounded-lg border border-slate-800 bg-[#111827] p-4 sm:grid-cols-2 lg:grid-cols-5"
+        className="grid grid-cols-1 gap-3.5 rounded-[24px] border border-white/[0.06] bg-[#222226] p-5 sm:grid-cols-2 lg:grid-cols-5"
       >
         <div>
-          <label htmlFor="audit-action-filter" className="block text-xs font-medium text-slate-300">
+          <label htmlFor="audit-action-filter" className="block text-xs font-semibold text-[#E4E4EA]">
             Action Filter
           </label>
           <input
@@ -84,12 +84,12 @@ export default function AuditPage() {
             value={action}
             onChange={(e) => setAction(e.target.value)}
             placeholder="e.g. task.approve"
-            className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-400"
+            className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-xs text-[#F4F4F6] placeholder:text-[#A8A8B3]"
           />
         </div>
 
         <div>
-          <label htmlFor="audit-actor-filter" className="block text-xs font-medium text-slate-300">
+          <label htmlFor="audit-actor-filter" className="block text-xs font-semibold text-[#E4E4EA]">
             Actor Filter
           </label>
           <input
@@ -98,12 +98,12 @@ export default function AuditPage() {
             value={actor}
             onChange={(e) => setActor(e.target.value)}
             placeholder="user, system, agent, or UUID"
-            className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-400"
+            className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-xs text-[#F4F4F6] placeholder:text-[#A8A8B3]"
           />
         </div>
 
         <div>
-          <label htmlFor="audit-from-filter" className="block text-xs font-medium text-slate-300">
+          <label htmlFor="audit-from-filter" className="block text-xs font-semibold text-[#E4E4EA]">
             From
           </label>
           <input
@@ -111,12 +111,12 @@ export default function AuditPage() {
             type="datetime-local"
             value={from}
             onChange={(e) => setFrom(e.target.value)}
-            className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+            className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-xs text-[#F4F4F6]"
           />
         </div>
 
         <div>
-          <label htmlFor="audit-to-filter" className="block text-xs font-medium text-slate-300">
+          <label htmlFor="audit-to-filter" className="block text-xs font-semibold text-[#E4E4EA]">
             To
           </label>
           <input
@@ -124,21 +124,21 @@ export default function AuditPage() {
             type="datetime-local"
             value={to}
             onChange={(e) => setTo(e.target.value)}
-            className="mt-1 w-full rounded border border-slate-500 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+            className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-xs text-[#F4F4F6]"
           />
         </div>
 
         <div className="flex items-end gap-2">
           <button
             type="submit"
-            className="flex-1 rounded bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800"
+            className="min-h-[36px] flex-1 rounded-full bg-[#465AE8] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#394BD4] motion-reduce:transition-none"
           >
             Apply Filters
           </button>
           <button
             type="button"
             onClick={handleReset}
-            className="rounded border border-slate-500 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            className="min-h-[36px] rounded-full border border-[#6B6B7A] bg-[#2D2D32] px-3.5 py-2 text-xs font-semibold text-[#F4F4F6] transition hover:border-white hover:bg-[#383840] motion-reduce:transition-none"
           >
             Reset
           </button>
@@ -160,45 +160,45 @@ export default function AuditPage() {
           description="Try broadening your action, actor, or time range filters."
         />
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-800 bg-[#111827]">
-          <table className="min-w-full divide-y divide-slate-800 text-left text-xs">
+        <div className="overflow-x-auto rounded-[24px] border border-white/[0.06] bg-[#222226] p-1">
+          <table className="min-w-full divide-y divide-white/[0.06] text-left text-xs">
             <caption className="sr-only">Immutable audit log entries</caption>
-            <thead className="bg-slate-900/90 uppercase tracking-wider text-slate-400">
+            <thead className="uppercase tracking-wider text-[#A8A8B3]">
               <tr>
-                <th scope="col" className="px-4 py-3 font-medium">ID</th>
-                <th scope="col" className="px-4 py-3 font-medium">Timestamp</th>
-                <th scope="col" className="px-4 py-3 font-medium">Actor</th>
-                <th scope="col" className="px-4 py-3 font-medium">Action</th>
-                <th scope="col" className="px-4 py-3 font-medium">Target</th>
-                <th scope="col" className="px-4 py-3 font-medium">Detail</th>
+                <th scope="col" className="px-4 py-3.5 font-semibold">ID</th>
+                <th scope="col" className="px-4 py-3.5 font-semibold">Timestamp</th>
+                <th scope="col" className="px-4 py-3.5 font-semibold">Actor</th>
+                <th scope="col" className="px-4 py-3.5 font-semibold">Action</th>
+                <th scope="col" className="px-4 py-3.5 font-semibold">Target</th>
+                <th scope="col" className="px-4 py-3.5 font-semibold">Detail</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/80">
+            <tbody className="divide-y divide-white/[0.05]">
               {entries.map((entry) => (
-                <tr key={entry.id} className="hover:bg-slate-800/30">
-                  <td className="px-4 py-2.5 font-mono text-slate-400 tabular-nums">
+                <tr key={entry.id} className="transition hover:bg-[#2D2D32]/60 motion-reduce:transition-none">
+                  <td className="px-4 py-3 font-mono text-[#A8A8B3] tabular-nums">
                     #{entry.id}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-slate-300 tabular-nums">
+                  <td className="whitespace-nowrap px-4 py-3 text-[#E4E4EA] tabular-nums">
                     {formatDateTime(entry.created_at)}
                   </td>
-                  <td className="px-4 py-2.5">
+                  <td className="px-4 py-3">
                     <div className="flex items-center gap-1.5">
                       <StatusBadge value={entry.actor_type} />
                       {entry.user_id && (
-                        <code className="font-mono text-slate-400" title={entry.user_id}>
+                        <code className="font-mono text-[#A8A8B3]" title={entry.user_id}>
                           {formatShortId(entry.user_id)}
                         </code>
                       )}
                     </div>
                   </td>
-                  <td className="px-4 py-2.5 font-mono font-semibold text-slate-100">
+                  <td className="px-4 py-3 font-mono font-semibold text-[#F4F4F6]">
                     {entry.action}
                   </td>
-                  <td className="px-4 py-2.5 font-mono text-slate-300">
+                  <td className="px-4 py-3 font-mono text-[#E4E4EA]">
                     {entry.target_type}:{formatShortId(entry.target_id)}
                   </td>
-                  <td className="max-w-md px-4 py-2.5 font-mono text-[11px] text-slate-300">
+                  <td className="max-w-md px-4 py-3 font-mono text-[11px] text-[#A8A8B3]">
                     <span className="break-all">
                       {JSON.stringify(entry.detail ?? {})}
                     </span>

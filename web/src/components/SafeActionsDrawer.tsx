@@ -119,21 +119,21 @@ export function SafeActionsDrawer({
     >
       <div className="space-y-5">
         {isProduction && (
-          <div className="rounded border border-amber-700/70 bg-amber-950/50 px-3 py-2.5 text-xs text-amber-200">
-            <strong>Production guardrail:</strong> Risky actions (<code>service.restart</code>,{" "}
-            <code>docker.start</code>, <code>docker.stop</code>) require dual-admin approval before dispatch.
+          <div className="rounded-2xl border border-[#F59B42]/45 bg-[#2A2016] px-3.5 py-2.5 text-xs text-[#FCD4A4]">
+            <strong>Production guardrail:</strong> Risky actions (<code className="font-mono">service.restart</code>,{" "}
+            <code className="font-mono">docker.start</code>, <code className="font-mono">docker.stop</code>) require dual-admin approval before dispatch.
           </div>
         )}
 
         {!canExecute && (
-          <div className="rounded border border-slate-700 bg-slate-900 px-3 py-2.5 text-xs text-slate-300">
+          <div className="rounded-2xl border border-white/[0.08] bg-[#2D2D32] px-3.5 py-2.5 text-xs text-[#E4E4EA]">
             Viewer role is read-only. Sign in as an Operator or Admin to run safe actions.
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4 rounded-lg border border-slate-800 bg-slate-900/60 p-4">
+        <form onSubmit={handleSubmit} className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#2D2D32] p-4">
           {error && (
-            <div role="alert" className="rounded border border-rose-700/70 bg-rose-950/60 px-3 py-2 text-xs text-rose-200">
+            <div role="alert" className="rounded-xl border border-[#FB7185]/45 bg-[#2A191E] px-3 py-2 text-xs text-[#FDA4AF]">
               {error}
             </div>
           )}
@@ -141,17 +141,17 @@ export function SafeActionsDrawer({
           {feedback && (
             <div
               role="status"
-              className={`rounded border px-3 py-2 text-xs ${
+              className={`rounded-xl border px-3 py-2.5 text-xs ${
                 feedback.status === "pending_approval"
-                  ? "border-amber-700/70 bg-amber-950/60 text-amber-200"
-                  : "border-emerald-700/70 bg-emerald-950/60 text-emerald-200"
+                  ? "border-[#F59B42]/45 bg-[#2A2016] text-[#FCD4A4]"
+                  : "border-[#CDF744]/40 bg-[#252A1B] text-[#E7FA9E]"
               }`}
             >
               {feedback.status === "pending_approval" ? (
                 <span>
                   Action requires dual-admin approval (task{" "}
                   <code className="font-mono">{feedback.id.slice(0, 8)}</code>).{" "}
-                  <Link href="/approvals" className="underline hover:text-white">
+                  <Link href="/approvals" className="font-semibold underline hover:text-white">
                     Open Approval Queue
                   </Link>
                 </span>
@@ -164,7 +164,7 @@ export function SafeActionsDrawer({
           )}
 
           <div>
-            <label htmlFor="safe-action-select" className="block text-xs font-medium text-slate-300">
+            <label htmlFor="safe-action-select" className="block text-xs font-semibold text-[#E4E4EA]">
               Action
             </label>
             <select
@@ -172,7 +172,7 @@ export function SafeActionsDrawer({
               value={action}
               onChange={(e) => setAction(e.target.value as ActionName)}
               disabled={!canExecute}
-              className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
+              className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6] disabled:opacity-50"
             >
               {ACTION_KEYS.map((key) => (
                 <option key={key} value={key}>
@@ -185,11 +185,11 @@ export function SafeActionsDrawer({
 
           {needsService && (
             <div>
-              <label htmlFor="safe-action-service" className="block text-xs font-medium text-slate-300">
+              <label htmlFor="safe-action-service" className="block text-xs font-semibold text-[#E4E4EA]">
                 Target Service
               </label>
               {allowedServices.length === 0 ? (
-                <p className="mt-1.5 rounded border border-dashed border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-400">
+                <p className="mt-1.5 rounded-xl border border-dashed border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-xs text-[#A8A8B3]">
                   No allowlisted services reported by this host agent.
                 </p>
               ) : (
@@ -198,7 +198,7 @@ export function SafeActionsDrawer({
                   value={selectedService}
                   onChange={(e) => setSelectedService(e.target.value)}
                   disabled={!canExecute}
-                  className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
+                  className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6] disabled:opacity-50"
                 >
                   {allowedServices.map((svc) => (
                     <option key={svc} value={svc}>
@@ -212,11 +212,11 @@ export function SafeActionsDrawer({
 
           {needsContainer && (
             <div>
-              <label htmlFor="safe-action-container" className="block text-xs font-medium text-slate-300">
+              <label htmlFor="safe-action-container" className="block text-xs font-semibold text-[#E4E4EA]">
                 Target Container
               </label>
               {allowedContainers.length === 0 ? (
-                <p className="mt-1.5 rounded border border-dashed border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-400">
+                <p className="mt-1.5 rounded-xl border border-dashed border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-xs text-[#A8A8B3]">
                   No allowlisted containers reported by this host agent.
                 </p>
               ) : (
@@ -225,7 +225,7 @@ export function SafeActionsDrawer({
                   value={selectedContainer}
                   onChange={(e) => setSelectedContainer(e.target.value)}
                   disabled={!canExecute}
-                  className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:opacity-50"
+                  className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6] disabled:opacity-50"
                 >
                   {allowedContainers.map((ctr) => (
                     <option key={ctr} value={ctr}>
@@ -239,7 +239,7 @@ export function SafeActionsDrawer({
 
           {action === "docker.logs" && (
             <div>
-              <label htmlFor="safe-action-tail" className="block text-xs font-medium text-slate-300">
+              <label htmlFor="safe-action-tail" className="block text-xs font-semibold text-[#E4E4EA]">
                 Tail Lines (1–200)
               </label>
               <input
@@ -250,7 +250,7 @@ export function SafeActionsDrawer({
                 value={tailLines}
                 onChange={(e) => setTailLines(e.target.value)}
                 disabled={!canExecute}
-                className="mt-1.5 w-full rounded border border-slate-500 bg-slate-950 px-3 py-2 text-sm text-slate-100 tabular-nums disabled:opacity-50"
+                className="mt-1.5 w-full rounded-xl border border-[#6B6B7A] bg-[#1B1B1F] px-3 py-2 text-sm text-[#F4F4F6] tabular-nums disabled:opacity-50"
               />
             </div>
           )}
@@ -258,7 +258,7 @@ export function SafeActionsDrawer({
           <button
             type="submit"
             disabled={!canExecute || missingTarget || submitting}
-            className="w-full rounded bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-[38px] w-full rounded-full bg-[#465AE8] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#394BD4] disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
           >
             {submitting
               ? "Dispatching…"
@@ -269,34 +269,34 @@ export function SafeActionsDrawer({
         </form>
 
         <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#A8A8B3]">
             Recent Server Tasks ({tasks.length})
           </h3>
           {tasks.length === 0 ? (
-            <p className="mt-2 rounded border border-dashed border-slate-800 px-3 py-4 text-center text-xs text-slate-400">
+            <p className="mt-2 rounded-2xl border border-dashed border-[#6B6B7A]/60 px-3 py-4 text-center text-xs text-[#A8A8B3]">
               No actions have been executed on this server yet.
             </p>
           ) : (
-            <ul className="mt-2 space-y-2.5">
+            <ul className="mt-2.5 space-y-2.5">
               {tasks.map((tk) => {
                 const output = formatTaskResult(tk.result);
                 return (
-                  <li key={tk.id} className="rounded border border-slate-800 bg-slate-900/70 p-3 text-xs">
+                  <li key={tk.id} className="rounded-2xl border border-white/[0.08] bg-[#2D2D32] p-3.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono font-semibold text-slate-100">{tk.action}</span>
+                      <span className="font-mono font-semibold text-[#F4F4F6]">{tk.action}</span>
                       <StatusBadge value={tk.status} />
                     </div>
-                    <div className="mt-1 flex flex-wrap gap-3 text-slate-400 tabular-nums">
+                    <div className="mt-1.5 flex flex-wrap gap-3 text-[#A8A8B3] tabular-nums">
                       <span>{formatDateTime(tk.updated_at || tk.created_at)}</span>
                       <span>source: {tk.source}</span>
                       {Object.keys(tk.params ?? {}).length > 0 && (
-                        <span className="font-mono text-slate-300">
+                        <span className="font-mono text-[#E4E4EA]">
                           {JSON.stringify(tk.params)}
                         </span>
                       )}
                     </div>
                     {output && (
-                      <pre className="mt-2 max-h-40 overflow-auto rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[11px] text-slate-200">
+                      <pre className="mt-2.5 max-h-40 overflow-auto rounded-xl border border-white/[0.08] bg-[#1B1B1F] p-2.5 font-mono text-[11px] text-[#F4F4F6]">
                         {output}
                       </pre>
                     )}

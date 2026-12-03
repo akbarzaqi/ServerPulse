@@ -296,7 +296,7 @@ describe("ServerPulse Dashboard UI", () => {
     render(<OverviewPage />);
 
     await waitFor(() => {
-      expect(screen.getByText("prod-api-01")).toBeInTheDocument();
+      expect(within(screen.getByRole("table")).getByText("prod-api-01")).toBeInTheDocument();
     });
 
     expect(within(screen.getByTestId("kpi-total")).getByText("3")).toBeInTheDocument();
@@ -306,11 +306,12 @@ describe("ServerPulse Dashboard UI", () => {
 
     // Tag filter
     fireEvent.click(screen.getByRole("button", { name: /^staging$/i }));
-    expect(screen.getByText("staging-web-01")).toBeInTheDocument();
-    expect(screen.queryByText("prod-api-01")).not.toBeInTheDocument();
+    const serverTable = screen.getByRole("table");
+    expect(within(serverTable).getByText("staging-web-01")).toBeInTheDocument();
+    expect(within(serverTable).queryByText("prod-api-01")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^all$/i }));
-    expect(screen.getByText("prod-api-01")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("prod-api-01")).toBeInTheDocument();
 
     // Add Server enrollment modal
     fireEvent.click(screen.getByRole("button", { name: /add server/i }));
@@ -828,7 +829,7 @@ describe("ServerPulse Dashboard UI", () => {
     try {
       render(<OverviewPage />);
       await waitFor(() => {
-        expect(screen.getByText("prod-api-01")).toBeInTheDocument();
+        expect(within(screen.getByRole("table")).getByText("prod-api-01")).toBeInTheDocument();
       });
 
       fireEvent.click(screen.getByRole("button", { name: /add server/i }));
