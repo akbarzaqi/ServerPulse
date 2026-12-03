@@ -8,6 +8,7 @@ import {
   onUnauthorized,
   setToken,
 } from "../api";
+import { formatChartTime } from "../format";
 import { buildWsUrl, useWebSocket } from "../ws";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -286,5 +287,23 @@ describe("WebSocket client helper", () => {
     expect(MockWebSocket.instances.length).toBeGreaterThanOrEqual(2);
 
     unmount();
+  });
+});
+
+describe("formatChartTime", () => {
+  it("distinguishes sub-minute timestamps on 1h range and accepts numeric epoch ms", () => {
+    const t1 = "2026-12-03T10:25:05Z";
+    const t2 = "2026-12-03T10:25:45Z";
+    const l1 = formatChartTime(t1, "1h");
+    const l2 = formatChartTime(t2, "1h");
+
+    expect(l1).not.toBe(l2);
+    expect(l1).toMatch(/:\d{2}:\d{2}$/);
+    expect(l2).toMatch(/:\d{2}:\d{2}$/);
+    expect(formatChartTime(new Date(t2).getTime(), "1h")).toBe(l2);
+    expect(formatChartTime(String(new Date(t2).getTime()), "1h")).toBe(l2);
+
+    // 24h omits seconds
+    expect(formatChartTime(t1, "24h")).toBe(formatChartTime(t2, "24h"));
   });
 });

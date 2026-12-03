@@ -41,12 +41,13 @@ export function MetricChart({
 }: MetricChartProps) {
   const chartData = useMemo(
     () =>
-      points.map((pt) => ({
-        ...pt,
-        tsMs: new Date(pt.time).getTime(),
-        timeLabel: formatChartTime(pt.time, range),
-      })),
-    [points, range],
+      points
+        .map((pt) => ({
+          ...pt,
+          tsMs: new Date(pt.time).getTime(),
+        }))
+        .filter((pt) => Number.isFinite(pt.tsMs)),
+    [points],
   );
 
   const latest = points.length > 0 ? points[points.length - 1] : null;
@@ -60,6 +61,7 @@ export function MetricChart({
       })
       .map((al) => {
         const targetTs = new Date(al.started_at).getTime();
+        if (!Number.isFinite(targetTs)) return null;
         let nearest = chartData[0];
         let bestDiff = Math.abs(nearest.tsMs - targetTs);
         for (const row of chartData) {
@@ -72,11 +74,12 @@ export function MetricChart({
         const yVal = Number(nearest[series[0].key] ?? 0);
         return {
           id: al.id,
-          timeLabel: nearest.timeLabel,
+          tsMs: nearest.tsMs,
           yVal,
           message: al.message,
         };
-      });
+      })
+      .filter((marker): marker is NonNullable<typeof marker> => marker !== null);
   }, [anomalies, chartData, metricKey, series]);
 
   const formatValue = (v: number) => (unit === "percent" ? formatPercent(v) : formatBytesPerSec(v));
@@ -119,12 +122,15 @@ export function MetricChart({
             <AreaChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
               <CartesianGrid stroke="#1e293b" strokeDasharray="3 3" vertical={false} />
               <XAxis
-                dataKey="timeLabel"
+                dataKey="tsMs"
+                type="number"
+                domain={["dataMin", "dataMax"]}
                 stroke="#64748b"
                 fontSize={11}
                 tickLine={false}
                 axisLine={false}
                 minTickGap={28}
+                tickFormatter={(value: number) => formatChartTime(value, range)}
               />
               <YAxis
                 stroke="#64748b"
@@ -145,6 +151,12 @@ export function MetricChart({
                   fontSize: "12px",
                   color: "#f1f5f9",
                 }}
+                labelFormatter={(label) =>
+                  formatChartTime(
+                    typeof label === "number" || typeof label === "string" ? label : String(label),
+                    range,
+                  )
+                }
                 formatter={(val: number, name: string) => [formatValue(val), name]}
               />
               {series.map((s) => (
@@ -163,7 +175,7 @@ export function MetricChart({
               {anomalyMarkers.map((marker) => (
                 <ReferenceDot
                   key={marker.id}
-                  x={marker.timeLabel}
+                  x={marker.tsMs}
                   y={marker.yVal}
                   r={5}
                   fill="#fb7185"

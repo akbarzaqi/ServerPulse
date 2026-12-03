@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AlertEvent, AlertRule, AuditEntry, DiskPrediction, Server, Task, User } from "@/lib/types";
 
@@ -64,7 +64,14 @@ vi.mock("recharts", async () => {
   return {
     ...actual,
     ResponsiveContainer: ({ children }: { children: ReactNode }) => (
-      <div style={{ width: 600, height: 220 }}>{children}</div>
+      <div style={{ width: 600, height: 220 }}>
+        {isValidElement(children)
+          ? cloneElement(children as ReactElement<{ width?: number; height?: number }>, {
+              width: 600,
+              height: 220,
+            })
+          : children}
+      </div>
     ),
   };
 });
@@ -124,6 +131,7 @@ import AlertsPage from "@/app/(dashboard)/alerts/page";
 import ApprovalsPage from "@/app/(dashboard)/approvals/page";
 import AuditPage from "@/app/(dashboard)/audit/page";
 import UsersPage from "@/app/(dashboard)/users/page";
+import { MetricChart } from "@/components/MetricChart";
 
 const sampleServers: Server[] = [
   {
@@ -557,5 +565,55 @@ describe("ServerPulse Dashboard UI", () => {
     expect(screen.getAllByText(/operator/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/administrator access is required/i)).toBeInTheDocument();
     expect(mockApi.listUsers).not.toHaveBeenCalled();
+  });
+
+  it("places sub-minute 1h anomaly markers at distinct numeric tsMs coordinates", () => {
+    const { container } = render(
+      <MetricChart
+        title="CPU Utilization (%)"
+        unit="percent"
+        range="1h"
+        metricKey="cpu"
+        series={[{ key: "cpu", label: "CPU", color: "#38bdf8" }]}
+        points={[
+          { time: "2026-12-03T10:25:05Z", cpu: 20, ram: 40, disk: 50, net_in: 100, net_out: 100 },
+          { time: "2026-12-03T10:25:25Z", cpu: 30, ram: 40, disk: 50, net_in: 100, net_out: 100 },
+          { time: "2026-12-03T10:25:45Z", cpu: 95, ram: 40, disk: 50, net_in: 100, net_out: 100 },
+        ]}
+        anomalies={[
+          {
+            id: "anom-early",
+            server_id: "srv-prod-1",
+            kind: "anomaly",
+            severity: "warning",
+            status: "firing",
+            fingerprint: "anomaly:cpu:1",
+            message: "Early spike",
+            details: { metric: "cpu" },
+            started_at: "2026-12-03T10:25:06Z",
+          },
+          {
+            id: "anom-late",
+            server_id: "srv-prod-1",
+            kind: "anomaly",
+            severity: "critical",
+            status: "firing",
+            fingerprint: "anomaly:cpu:2",
+            message: "Late spike",
+            details: { metric: "cpu" },
+            started_at: "2026-12-03T10:25:44Z",
+          },
+        ]}
+      />,
+    );
+
+    const dots = container.querySelectorAll("circle.recharts-reference-dot-dot");
+    expect(dots).toHaveLength(2);
+
+    const cxEarly = Number(dots[0].getAttribute("cx"));
+    const cxLate = Number(dots[1].getAttribute("cx"));
+    expect(Number.isFinite(cxEarly)).toBe(true);
+    expect(Number.isFinite(cxLate)).toBe(true);
+    expect(cxLate).toBeGreaterThan(cxEarly);
   });
 });

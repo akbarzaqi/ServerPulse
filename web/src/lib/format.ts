@@ -51,9 +51,15 @@ export function formatRelativeTime(iso: string | undefined | null): string {
   return `${Math.floor(diffHour / 24)}d ago`;
 }
 
-export function formatChartTime(iso: string, range: MetricRange): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
+export function formatChartTime(value: string | number, range: MetricRange): string {
+  const parsed =
+    typeof value === "number"
+      ? value
+      : /^\d+$/.test(value.trim())
+        ? Number(value.trim())
+        : value;
+  const d = new Date(parsed);
+  if (Number.isNaN(d.getTime())) return String(value);
   if (range === "7d") {
     return d.toLocaleString(undefined, {
       month: "numeric",
@@ -66,6 +72,7 @@ export function formatChartTime(iso: string, range: MetricRange): string {
   return d.toLocaleTimeString(undefined, {
     hour: "2-digit",
     minute: "2-digit",
+    ...(range === "1h" ? { second: "2-digit" } : {}),
     hour12: false,
   });
 }
