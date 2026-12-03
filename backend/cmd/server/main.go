@@ -239,6 +239,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 	r.Handle("/metrics", platform.MetricsHandler())
 
 	authLimiter := platform.RateLimitMiddleware(deps.Redis, 20, time.Minute, deps.Config.TrustedProxies...)
+	registerLimiter := platform.RateLimitMiddleware(deps.Redis, resolveRegisterRateLimit(), time.Minute, deps.Config.TrustedProxies...)
 	ingestLimiter := platform.RateLimitMiddleware(deps.Redis, resolveIngestRateLimit(), time.Minute, deps.Config.TrustedProxies...)
 
 	r.Route("/api/v1", func(r chi.Router) {
@@ -253,7 +254,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 		})
 
 		// Agent endpoints (public enrollment or X-Agent-ID / X-Agent-Secret auth).
-		r.With(authLimiter).Post("/agent/register", deps.ServersHandler.RegisterAgent)
+		r.With(registerLimiter).Post("/agent/register", deps.ServersHandler.RegisterAgent)
 		r.With(ingestLimiter).Post("/agent/metrics", deps.MetricsHandler.Ingest)
 		r.With(ingestLimiter).Post("/agent/tasks/{id}/result", withPathParams(deps.ActionsHandler.ReportTaskResult))
 
@@ -438,8 +439,15 @@ func makeOfflineCallback(
 }
 
 func resolveIngestRateLimit() int {
-	const defaultLimit = 6000
-	if raw := strings.TrimSpace(os.Getenv("INGEST_RATE_LIMIT_PER_MIN")); raw != "" {
+	return resolvePositiveIntEnv("INGEST_RATE_LIMIT_PER_MIN", 6000)
+}
+
+func resolveRegisterRateLimit() int {
+	return resolvePositiveIntEnv("REGISTER_RATE_LIMIT_PER_MIN", 1000)
+}
+
+func resolvePositiveIntEnv(key string, defaultLimit int) int {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			return n
 		}
