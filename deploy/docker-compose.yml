@@ -40,7 +40,6 @@ services:
       PORT: "8080"
       DATABASE_URL: postgres://${POSTGRES_USER:-serverpulse}:${POSTGRES_PASSWORD:-serverpulse}@timescaledb:5432/${POSTGRES_DB:-serverpulse}?sslmode=disable
       REDIS_ADDR: redis:6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       JWT_SECRET: ${JWT_SECRET:-dev-insecure-jwt-secret-change-in-production}
       DEMO_MODE: ${DEMO_MODE:-true}
       OFFLINE_TIMEOUT: ${OFFLINE_TIMEOUT:-30s}
@@ -69,7 +68,7 @@ services:
       SIMULATOR_COUNT: ${SIMULATOR_COUNT:-6}
       SIMULATOR_INTERVAL: ${SIMULATOR_INTERVAL:-5s}
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f simulator || exit 1"]
+      test: ["CMD", "pgrep", "-x", "simulator"]
       interval: 15s
       timeout: 5s
       retries: 5

@@ -106,7 +106,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_server_status ON tasks (server_id, status);
 -- 8. Audit Logs (Immutable)
 CREATE TABLE IF NOT EXISTS audit_logs (
     id BIGSERIAL PRIMARY KEY,
-    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    user_id UUID REFERENCES users(id) ON DELETE RESTRICT,
     actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'system', 'agent')),
     action TEXT NOT NULL,
     target_type TEXT NOT NULL,

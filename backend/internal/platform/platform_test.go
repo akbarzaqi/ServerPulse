@@ -102,6 +102,17 @@ func TestRateLimitMiddleware(t *testing.T) {
 		t.Fatalf("request %d: status = %d, want %d", limit+1, rec.Code, http.StatusTooManyRequests)
 	}
 
+	// Spoofing X-Forwarded-For must NOT bypass the rate limit.
+	spoofReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	spoofReq.RemoteAddr = "192.0.2.10:12345"
+	spoofReq.Header.Set("X-Forwarded-For", "203.0.113.99")
+	spoofRec := httptest.NewRecorder()
+	handler.ServeHTTP(spoofRec, spoofReq)
+
+	if spoofRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("spoofed X-Forwarded-For request: status = %d, want %d", spoofRec.Code, http.StatusTooManyRequests)
+	}
+
 	// Different IP should still be allowed.
 	otherReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
 	otherReq.RemoteAddr = "198.51.100.20:54321"
@@ -110,6 +121,44 @@ func TestRateLimitMiddleware(t *testing.T) {
 
 	if otherRec.Code != http.StatusOK {
 		t.Fatalf("different IP request: status = %d, want %d", otherRec.Code, http.StatusOK)
+	}
+}
+
+func TestRateLimitMiddlewareIsolatedInstances(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := NewRedis(mr.Addr(), "")
+	defer rdb.Close()
+
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	loginHandler := RateLimitMiddleware(rdb, 1, time.Minute)(okHandler)
+	ingestHandler := RateLimitMiddleware(rdb, 1, time.Minute)(okHandler)
+
+	// Exhaust loginHandler bucket for this IP.
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	req1.RemoteAddr = "192.0.2.50:11111"
+	rec1 := httptest.NewRecorder()
+	loginHandler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("loginHandler first request: status = %d, want %d", rec1.Code, http.StatusOK)
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+	req2.RemoteAddr = "192.0.2.50:11111"
+	rec2 := httptest.NewRecorder()
+	loginHandler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("loginHandler second request: status = %d, want %d", rec2.Code, http.StatusTooManyRequests)
+	}
+
+	// Same IP hitting a separate RateLimitMiddleware instance must still succeed.
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/agent/metrics", nil)
+	req3.RemoteAddr = "192.0.2.50:11111"
+	rec3 := httptest.NewRecorder()
+	ingestHandler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("ingestHandler first request: status = %d, want %d", rec3.Code, http.StatusOK)
 	}
 }
 
@@ -220,5 +269,10 @@ func TestSplitSQLStatementsOnInitMigration(t *testing.T) {
 	}
 	if !foundTriggerFn {
 		t.Fatal("expected $$ dollar-quoted PL/pgSQL trigger function to stay intact as one statement")
+	}
+
+	commentSplit := splitSQLStatements("SELECT 1 -- trailing comment\nFROM dual;")
+	if len(commentSplit) != 1 || strings.Contains(commentSplit[0], "1FROM") {
+		t.Fatalf("comment stripping concatenated adjacent tokens: %q", commentSplit)
 	}
 }

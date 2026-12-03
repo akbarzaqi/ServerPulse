@@ -132,6 +132,7 @@ func splitSQLStatements(script string) []string {
 			for i < len(script) && script[i] != '\n' {
 				i++
 			}
+			cur.WriteByte('\n')
 			continue
 		}
 

@@ -5,14 +5,16 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
 
-var rateLimitSeq atomic.Uint64
+var (
+	rateLimitSeq      atomic.Uint64
+	rateLimitInstance atomic.Uint64
+)
 
 var slidingWindowScript = redis.NewScript(`
 local key = KEYS[1]
@@ -32,7 +34,9 @@ return 1
 `)
 
 // RateLimitMiddleware enforces a Redis-backed sliding-window rate limit per client IP.
+// Each middleware instance uses an isolated key namespace so separate routes do not share buckets.
 func RateLimitMiddleware(rdb *redis.Client, limit int, window time.Duration) func(http.Handler) http.Handler {
+	instanceID := rateLimitInstance.Add(1)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if rdb == nil || limit <= 0 || window <= 0 {
@@ -40,7 +44,7 @@ func RateLimitMiddleware(rdb *redis.Client, limit int, window time.Duration) fun
 				return
 			}
 
-			key := "rl:" + clientIP(r)
+			key := fmt.Sprintf("rl:%d:%s", instanceID, clientIP(r))
 			nowMs := time.Now().UnixMilli()
 			windowMs := window.Milliseconds()
 			member := fmt.Sprintf("%d-%d", nowMs, rateLimitSeq.Add(1))
@@ -60,12 +64,6 @@ func RateLimitMiddleware(rdb *redis.Client, limit int, window time.Duration) fun
 }
 
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if first, _, ok := strings.Cut(xff, ","); ok {
-			return strings.TrimSpace(first)
-		}
-		return strings.TrimSpace(xff)
-	}
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}
