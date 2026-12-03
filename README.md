@@ -2,6 +2,8 @@
 
 Lightweight server monitoring, smart alerting, and safe operational control plane built with a Go modular monolith backend, a static Linux Go agent, TimescaleDB + Redis persistence, and a real-time Next.js dashboard.
 
+![ServerPulse dashboard](docs/assets/dashboard.png)
+
 ## Architecture
 
 ```
